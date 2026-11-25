@@ -1,0 +1,10 @@
+{
+  "duration": 10,
+  "assertions": [
+    { "kind": "appearsBy", "selector": "#proof1-copy", "bySec": 0.6 },
+    { "kind": "before", "a": "#proof1-status-a", "b": "#proof1-status-b" },
+    { "kind": "before", "a": "#proof1-status-b", "b": "#proof1-status-c" },
+    { "kind": "staysInFrame", "selector": "#proof1-copy" },
+    { "kind": "keepsMoving", "withinSelector": "#root", "maxStaticSec": 2.5 }
+  ]
+}

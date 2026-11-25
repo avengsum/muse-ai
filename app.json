@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "personal",
-    "slug": "personal",
+    "name": "Muse AI",
+    "slug": "Muse-AI",
     "scheme": "museai",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -9,7 +9,11 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.sy.museai",
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSSpeechRecognitionUsageDescription": "Allow Muse AI to turn your speech into text.",
+        "NSMicrophoneUsageDescription": "Allow Muse AI to hear your voice when you dictate a message."
+      }
     },
     "android": {
       "package": "com.sy.museai",
@@ -19,7 +23,12 @@
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
-      }
+      },
+      "permissions": [
+        "android.permission.READ_CONTACTS",
+        "android.permission.WRITE_CONTACTS",
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -62,6 +71,12 @@
         }
       ],
       "expo-font"
-    ]
+    ],
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "58705cb2-2b52-4600-a1c4-a9421cef9c34"
+      }
+    }
   }
 }

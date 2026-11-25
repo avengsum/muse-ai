@@ -1,0 +1,48 @@
+<template>
+  <link rel="stylesheet" href="compositions/shared.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #dce8ff;
+      font-family: "Outfit", sans-serif;
+    }
+    #reveal-copy {
+      top: 220px;
+    }
+    #reveal-copy .hf-title {
+      max-width: 710px;
+      font-size: 104px;
+    }
+    #reveal-rule {
+      top: 166px;
+      left: 110px;
+    }
+  </style>
+  <div data-hf-id="hf-euhu" id="root" data-composition-id="reveal" data-width="1920" data-height="1080" data-duration="4.4">
+    <div data-hf-id="hf-qhro" id="reveal-bg" class="hf-bg" style="background: #dce8ff"></div>
+    <div data-hf-id="hf-vc5b" id="reveal-rule" class="hf-rule"></div>
+    <div data-hf-id="hf-qsbw" id="reveal-device" class="hf-device" data-layout-allow-overflow>
+      <div data-hf-id="hf-ymg3" class="hf-screen">
+        <video data-hf-id="hf-nogf" id="reveal-video" class="clip hf-source" src="assets/footage/video-project.mp4" muted playsinline data-start="0" data-duration="4.4" data-media-start="0" data-playback-rate="1" data-track-index="0"></video>
+      </div>
+    </div>
+    <div data-hf-id="hf-wozf" id="reveal-copy" class="clip hf-copy" data-start="0.18" data-duration="3.92" data-track-index="1">
+      <div data-hf-id="hf-n2pb" id="reveal-copy-inner">
+        <div data-hf-id="hf-ll02" class="hf-kicker">Cooper</div>
+        <h1 data-hf-id="hf-9tj9" class="hf-title" data-var-text="reveal_headline">Your 24/7 AI assistant</h1>
+        <p data-hf-id="hf-v3or" class="hf-body" data-var-text="reveal_support">Give Cooper a goal. It handles the workflow.</p>
+      </div>
+    </div>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#reveal-device", { x: 180, opacity: 0.7 }, { x: 0, opacity: 1, duration: 0.56, ease: "power4.out" }, 0);
+      tl.fromTo("#reveal-copy-inner", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power4.out" }, 0.24);
+      tl.fromTo("#reveal-rule", { scaleX: 0, transformOrigin: "0% 50%" }, { scaleX: 1, duration: 0.42, ease: "expo.out" }, 0.08);
+      tl.to("#reveal-device", { x: -920, duration: 0.48, ease: "power3.in" }, 3.9);
+      tl.to("#reveal-copy-inner", { opacity: 0, filter: "blur(7px)", duration: 0.22, ease: "power2.in" }, 4.02);
+      window.__timelines.reveal = tl;
+    </script>
+  </div>
+</template>

@@ -1,0 +1,50 @@
+<template>
+  <link rel="stylesheet" href="compositions/shared.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #eef3f7;
+      font-family: "Outfit", sans-serif;
+    }
+    #proof2-copy {
+      top: 118px;
+    }
+    #proof2-copy .hf-title {
+      max-width: 700px;
+      font-size: 86px;
+    }
+    #proof2-copy .hf-body {
+      max-width: 650px;
+      font-size: 34px;
+    }
+  </style>
+  <div data-hf-id="hf-7u8t" id="root" data-composition-id="proof2" data-width="1920" data-height="1080" data-duration="8">
+    <div data-hf-id="hf-dw8b" id="proof2-bg" class="hf-bg" style="background: #eef3f7"></div>
+    <div data-hf-id="hf-xe6n" id="proof2-device" class="hf-device is-left" data-layout-allow-overflow>
+      <div data-hf-id="hf-ymg3" class="hf-screen">
+        <video data-hf-id="hf-02ic" id="proof2-video" class="clip hf-source" src="assets/footage/video-project.mp4" muted playsinline data-start="0" data-duration="8" data-media-start="29.5" data-playback-rate="3" data-track-index="0"></video>
+      </div>
+    </div>
+    <div data-hf-id="hf-csvq" id="proof2-copy" class="clip hf-copy is-right" data-start="0.2" data-duration="7.5" data-track-index="1">
+      <div data-hf-id="hf-ufm6" id="proof2-copy-inner">
+        <div data-hf-id="hf-9ezi" class="hf-kicker">Autonomous analysis</div>
+        <h1 data-hf-id="hf-800b" class="hf-title" data-var-text="proof2_headline">Then it does the analysis</h1>
+        <p data-hf-id="hf-n87a" class="hf-body">Each real tool step stays visible while Cooper works.</p>
+      </div>
+    </div>
+    <div data-hf-id="hf-880i" id="proof2-status-a" class="clip hf-status is-right" data-start="0.6" data-duration="3.4" data-track-index="2"><span data-hf-id="hf-ds4p" data-var-text="proof2_a">Checks data quality</span></div>
+    <div data-hf-id="hf-f27f" id="proof2-status-b" class="clip hf-status is-right" data-start="4" data-duration="3.6" data-track-index="2"><span data-hf-id="hf-jw8w" data-var-text="proof2_b">Finds the business signals</span></div>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#proof2-device", { x: 180, opacity: 0.65 }, { x: 0, opacity: 1, duration: 0.58, ease: "power4.out" }, 0);
+      tl.fromTo("#proof2-copy-inner", { opacity: 0, filter: "blur(7px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power4.out" }, 0.22);
+      tl.fromTo("#proof2-status-a span", { opacity: 0, y: 26 }, { opacity: 1, y: 0, duration: 0.42, ease: "expo.out" }, 0.6);
+      tl.fromTo("#proof2-status-b span", { opacity: 0, y: 26 }, { opacity: 1, y: 0, duration: 0.42, ease: "expo.out" }, 4);
+      tl.to("#proof2-device", { y: -240, duration: 0.42, ease: "power3.in" }, 7.56);
+      tl.to("#proof2-copy-inner", { opacity: 0, filter: "blur(7px)", duration: 0.2, ease: "power2.in" }, 7.7);
+      window.__timelines.proof2 = tl;
+    </script>
+  </div>
+</template>

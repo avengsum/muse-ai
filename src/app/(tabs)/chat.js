@@ -348,6 +348,13 @@ export default function ChatScreen() {
     return cleanExisting + "\n\n" + cleanAction;
   }
 
+  function adoptCurrentConversation(nextConversationId) {
+    const normalizedConversationId = String(nextConversationId);
+    loadedConversationIdRef.current = normalizedConversationId;
+    setLoadedConversationId(normalizedConversationId);
+    setConversationId(normalizedConversationId);
+  }
+
   async function handleSend(explicitText) {
     const rawText = typeof explicitText === "string" ? explicitText : inputText;
     const cleanText = rawText.trim();
@@ -634,7 +641,7 @@ export default function ChatScreen() {
       const nextConversationId = completed ? completed.conversation_id : null;
 
       if (nextConversationId && nextConversationId !== conversationId) {
-        setConversationId(nextConversationId);
+        adoptCurrentConversation(nextConversationId);
       }
 
       refreshConversations();
@@ -824,7 +831,7 @@ export default function ChatScreen() {
       }
       if (done) {
         if (done.payload && done.payload.conversation_id) {
-          setConversationId(done.payload.conversation_id);
+          adoptCurrentConversation(done.payload.conversation_id);
         }
         updateAgentMessage(agentMessageId, (msg) => ({
           text:
@@ -1301,7 +1308,7 @@ export default function ChatScreen() {
               </View>
             </View>
 
-            {(conversationId ? messages : startingMessages).map((item) => (
+            {messages.map((item) => (
               <MessageBubble
                 key={item.id}
                 message={item}

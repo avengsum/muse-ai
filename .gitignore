@@ -86,3 +86,15 @@ yarn-error.*
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Local AI tooling, skills, and video/QA scratch outputs
+/.agents/
+/skills-lock.json
+.claude/settings.local.json
+.hyperframes/
+/.review/
+/tools/
+/brag-output/
+/cinematic_review/
+/reference-analysis/
+/qa_snap_*/

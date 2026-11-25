@@ -1,0 +1,66 @@
+<template>
+  <link rel="stylesheet" href="compositions/shared.css" />
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #2563eb;
+      font-family: "Outfit", sans-serif;
+    }
+    #end-copy {
+      top: 126px;
+      width: 880px;
+      color: #ffffff;
+    }
+    #end-copy .hf-kicker {
+      color: #dce8ff;
+    }
+    #end-copy .hf-title {
+      max-width: 860px;
+      font-size: 104px;
+    }
+    #end-cta {
+      margin-top: 54px;
+      color: #ffffff;
+      font-size: 54px;
+      font-weight: 850;
+      line-height: 1.1;
+    }
+    #end-future {
+      margin-top: 30px;
+      color: #dce8ff;
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    #end-device {
+      right: 86px;
+      box-shadow: 0 28px 80px rgb(11 22 34 / 25%);
+    }
+  </style>
+  <div data-hf-id="hf-p6ne" id="root" data-composition-id="end" data-width="1920" data-height="1080" data-duration="4">
+    <div data-hf-id="hf-pxyn" id="end-bg" class="hf-bg" style="background: #2563eb"></div>
+    <div data-hf-id="hf-p6uc" id="end-device" class="hf-device" data-layout-allow-overflow>
+      <div data-hf-id="hf-ymg3" class="hf-screen">
+        <video data-hf-id="hf-rug1" id="end-video" class="clip hf-source" src="assets/footage/video-project.mp4" muted playsinline data-start="0" data-duration="4" data-media-start="75" data-playback-rate="0.5" data-track-index="0"></video>
+      </div>
+    </div>
+    <div data-hf-id="hf-fnjb" id="end-copy" class="clip hf-copy" data-start="0.1" data-duration="3.8" data-track-index="1" data-hold>
+      <div data-hf-id="hf-q6vx" id="end-copy-inner">
+        <div data-hf-id="hf-ll02" class="hf-kicker">Cooper</div>
+        <h1 data-hf-id="hf-g6bp" class="hf-title" data-var-text="end_claim">Always on. One task away.</h1>
+        <div data-hf-id="hf-6kz1" id="end-rule" class="hf-end-rule"></div>
+        <div data-hf-id="hf-54et" id="end-cta" data-var-text="end_cta">Give Cooper a goal</div>
+        <div data-hf-id="hf-lejq" id="end-future" data-var-text="end_future">Next: orders, schedules, and more</div>
+      </div>
+    </div>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#end-device", { x: 160, opacity: 0.7 }, { x: 0, opacity: 1, duration: 0.58, ease: "power4.out" }, 0);
+      tl.fromTo("#end-copy-inner", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.22, ease: "power4.out" }, 0.18);
+      tl.fromTo("#end-rule", { scaleX: 0 }, { scaleX: 1, duration: 0.48, ease: "expo.out" }, 0.34);
+      window.__timelines.end = tl;
+    </script>
+  </div>
+</template>

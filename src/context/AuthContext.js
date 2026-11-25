@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { AppState, Platform } from "react-native";
@@ -20,6 +21,9 @@ WebBrowser.maybeCompleteAuthSession();
 
 const AuthContext = createContext(null);
 
+const pendingCodeExchanges = new Map();
+const completedCodeExchanges = new Set();
+
 
 function getParameter(parsedUrl, key) {
   const queryParameters = parsedUrl.searchParams;
@@ -32,6 +36,50 @@ function getParameter(parsedUrl, key) {
     hashParameters.get(key) ||
     null
   );
+}
+
+
+async function exchangeCodeForSessionOnce(code, flowId) {
+  if (completedCodeExchanges.has(code)) {
+    const { data, error } = await supabase.auth.getSession();
+
+    if (error) {
+      throw error;
+    }
+
+    return data.session;
+  }
+
+  const existingExchange = pendingCodeExchanges.get(code);
+
+  if (existingExchange) {
+    return existingExchange;
+  }
+
+  const exchange = (async () => {
+    const { data, error } =
+      await supabase.auth.exchangeCodeForSession(
+        code,
+        flowId ? { flowId } : undefined
+      );
+
+    if (error) {
+      throw error;
+    }
+
+    completedCodeExchanges.add(code);
+    return data.session;
+  })();
+
+  pendingCodeExchanges.set(code, exchange);
+
+  try {
+    return await exchange;
+  } finally {
+    if (pendingCodeExchanges.get(code) === exchange) {
+      pendingCodeExchanges.delete(code);
+    }
+  }
 }
 
 
@@ -52,17 +100,7 @@ async function createSessionFromUrl(url) {
 
   if (code) {
     const flowId = getParameter(parsedUrl, "sb_flow_id");
-    const { data, error } =
-      await supabase.auth.exchangeCodeForSession(
-        code,
-        flowId ? { flowId } : undefined
-      );
-
-    if (error) {
-      throw error;
-    }
-
-    return data.session;
+    return exchangeCodeForSessionOnce(code, flowId);
   }
 
   const accessToken = getParameter(
@@ -91,6 +129,19 @@ async function createSessionFromUrl(url) {
 }
 
 
+function hasAuthCallbackParameters(url) {
+  const parsedUrl = new URL(url);
+
+  return Boolean(
+    getParameter(parsedUrl, "code") ||
+    getParameter(parsedUrl, "access_token") ||
+    getParameter(parsedUrl, "refresh_token") ||
+    getParameter(parsedUrl, "error") ||
+    getParameter(parsedUrl, "error_description")
+  );
+}
+
+
 function getRedirectUrl() {
   if (Platform.OS === "web") {
     return `${window.location.origin}/`;
@@ -104,6 +155,7 @@ export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [isLoading, setIsLoading] = useState(Boolean(supabase));
   const [authError, setAuthError] = useState("");
+  const signInPromiseRef = useRef(null);
 
   useEffect(() => {
     if (!supabase) {
@@ -125,17 +177,19 @@ export function AuthProvider({ children }) {
     async function initializeAuth() {
       try {
         if (Platform.OS === "web") {
-          await createSessionFromUrl(window.location.href);
+          const callbackUrl = window.location.href;
+          const hasAuthCallback = hasAuthCallbackParameters(callbackUrl);
 
-          if (
-            window.location.search ||
-            window.location.hash
-          ) {
-            window.history.replaceState(
-              {},
-              document.title,
-              window.location.pathname
-            );
+          if (hasAuthCallback) {
+            try {
+              await createSessionFromUrl(callbackUrl);
+            } finally {
+              window.history.replaceState(
+                {},
+                document.title,
+                window.location.pathname
+              );
+            }
           }
         } else {
           const initialUrl = await Linking.getInitialURL();
@@ -195,12 +249,6 @@ export function AuthProvider({ children }) {
             }
           })
         : null;
-    
-
-    
-
-    initializeAuth();
-
     const appStateSubscription =
       Platform.OS !== "web"
         ? AppState.addEventListener("change", (state) => {
@@ -227,40 +275,56 @@ export function AuthProvider({ children }) {
       );
     }
 
-    setAuthError("");
-
-    const redirectTo = getRedirectUrl();
-
-    const { data, error } =
-      await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo,
-          skipBrowserRedirect: Platform.OS !== "web",
-        },
-      });
-
-    if (error) {
-      setAuthError(error.message);
-      throw error;
+    if (signInPromiseRef.current) {
+      return signInPromiseRef.current;
     }
 
-    if (Platform.OS === "web") {
-      return;
-    }
+    const signInPromise = (async () => {
+      setAuthError("");
 
-    const result = await WebBrowser.openAuthSessionAsync(
-      data.url,
-      redirectTo
-    );
+      const redirectTo = getRedirectUrl();
 
-    if (result.type === "success") {
-      const nextSession = await createSessionFromUrl(
-        result.url
+      const { data, error } =
+        await supabase.auth.signInWithOAuth({
+          provider: "google",
+          options: {
+            redirectTo,
+            skipBrowserRedirect: Platform.OS !== "web",
+          },
+        });
+
+      if (error) {
+        setAuthError(error.message);
+        throw error;
+      }
+
+      if (Platform.OS === "web") {
+        return;
+      }
+
+      const result = await WebBrowser.openAuthSessionAsync(
+        data.url,
+        redirectTo
       );
 
-      if (nextSession) {
-        setSession(nextSession);
+      if (result.type === "success") {
+        const nextSession = await createSessionFromUrl(
+          result.url
+        );
+
+        if (nextSession) {
+          setSession(nextSession);
+        }
+      }
+    })();
+
+    signInPromiseRef.current = signInPromise;
+
+    try {
+      return await signInPromise;
+    } finally {
+      if (signInPromiseRef.current === signInPromise) {
+        signInPromiseRef.current = null;
       }
     }
   }

@@ -857,6 +857,7 @@ export default function MessageBubble({
         style={[
           styles.bubble,
           isUser ? styles.userBubble : styles.agentBubble,
+          !isUser && activity.length > 0 ? styles.agentActivityBubble : null,
           { backgroundColor: isUser ? colors.userBubble : colors.agentBubble },
         ]}
       >
@@ -1343,6 +1344,7 @@ const styles = StyleSheet.create({
   },
   userBubble: { backgroundColor: "#E8C4B4", borderBottomRightRadius: 6 },
   agentBubble: { backgroundColor: "#EEF0F2", borderBottomLeftRadius: 6 },
+  agentActivityBubble: { width: "92%" },
   specialistBadge: {
     alignSelf: "flex-start",
     flexDirection: "row",
@@ -1518,6 +1520,7 @@ const styles = StyleSheet.create({
     color: "#F8FAFC",
   },
   activityCard: {
+    width: "100%",
     marginTop: 4,
     padding: 10,
     borderRadius: 12,
@@ -1532,6 +1535,7 @@ const styles = StyleSheet.create({
   },
   activityTitle: {
     flex: 1,
+    minWidth: 0,
     marginLeft: 6,
     color: "#334155",
     fontSize: 11,
@@ -1552,6 +1556,7 @@ const styles = StyleSheet.create({
   },
   activityText: {
     flex: 1,
+    minWidth: 0,
     marginLeft: 7,
     color: "#64748B",
     fontSize: 11,

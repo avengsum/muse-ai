@@ -1,0 +1,7 @@
+{
+  "duration": 4,
+  "assertions": [
+    { "kind": "appearsBy", "selector": "#end-copy", "bySec": 0.6 },
+    { "kind": "staysInFrame", "selector": "#end-copy" }
+  ]
+}
