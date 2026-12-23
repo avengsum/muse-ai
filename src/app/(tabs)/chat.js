@@ -15,6 +15,7 @@ import { useLocalSearchParams } from "expo-router";
 import * as Linking from "expo-linking";
 import * as api from "../../services/api";
 import {
+  cancelAgentRun,
   confirmSchedule,
   confirmFoodOrder,
   cancelFoodOrder,
@@ -22,6 +23,8 @@ import {
   getAgentRun,
   getAgentRunEvents,
   getConversationMessages,
+  openBrowserRun,
+  pauseBrowserRun,
   resumeBrowserRun,
   sendChatMessageStream,
   updateScheduleMessage,
@@ -50,6 +53,7 @@ export default function ChatScreen() {
     messageRefreshKey,
     agentName = "Cooper",
     accentColor = "#2563EB",
+    setIsAgentResponding,
   } = useConversation();
 
   const startingMessages = useMemo(
@@ -86,26 +90,47 @@ export default function ChatScreen() {
   const handledPrefillRef = useRef("");
   const handleAutoResumeConnectRef = useRef(null);
   const activeRunIdRef = useRef(null);
-  const { prefill, conversation_id: routeConversationId } = useLocalSearchParams();
+  const {
+    prefill,
+    new_chat: newChatToken,
+    conversation_id: routeConversationId,
+    highlight_message_id: highlightMessageId,
+  } = useLocalSearchParams();
 
+
+  useEffect(() => {
+    setIsAgentResponding(Boolean(isSending || resumingRunId));
+    return () => setIsAgentResponding(false);
+  }, [isSending, resumingRunId, setIsAgentResponding]);
 
   useEffect(() => {
     const targetId = Array.isArray(routeConversationId)
       ? routeConversationId[0]
       : routeConversationId;
+    const nextNewChat = Array.isArray(newChatToken)
+      ? newChatToken[0]
+      : newChatToken;
+    if (nextNewChat && !targetId) {
+      setConversationId(null);
+      return;
+    }
     if (targetId && targetId !== conversationId) {
       setConversationId(String(targetId));
     }
-  }, [routeConversationId]);
+  }, [routeConversationId, newChatToken]);
 
   useEffect(() => {
     const nextPrefill = Array.isArray(prefill) ? prefill[0] : prefill;
+    const nextNewChat = Array.isArray(newChatToken)
+      ? newChatToken[0]
+      : newChatToken;
+    const prefillKey = nextPrefill ? `${nextNewChat || ""}:${nextPrefill}` : "";
 
-    if (nextPrefill && nextPrefill !== handledPrefillRef.current) {
-      handledPrefillRef.current = nextPrefill;
+    if (prefillKey && prefillKey !== handledPrefillRef.current) {
+      handledPrefillRef.current = prefillKey;
       setInputText(nextPrefill);
     }
-  }, [prefill]);
+  }, [prefill, newChatToken]);
 
   const isConversationChanging =
     Boolean(conversationId) &&
@@ -136,6 +161,7 @@ export default function ChatScreen() {
               foodOrderId: message.food_order_id,
               toolApproval: message.tool_approval,
               toolApprovalStatus: message.tool_approval_status,
+              wrappedCard: message.wrapped_card || null,
               activity: message.activity ? message.activity : [],
               scratchpad: message.scratchpad ? message.scratchpad : null,
               activeSpecialist: message.active_specialist
@@ -148,6 +174,33 @@ export default function ChatScreen() {
     },
     [startingMessages]
   );
+
+  useEffect(() => {
+    const msgTarget = Array.isArray(highlightMessageId)
+      ? highlightMessageId[0]
+      : highlightMessageId;
+    if (!msgTarget || !conversationId) {
+      return undefined;
+    }
+    let active = true;
+    fetchAndSetMessages(conversationId, () => active)
+      .then((updated) => {
+        if (active && updated) {
+          loadedConversationIdRef.current = conversationId;
+          setLoadedConversationId(conversationId);
+        }
+      })
+      .catch(() => {});
+    const timer = setTimeout(() => {
+      if (active) {
+        messageListRef.current?.scrollToEnd?.({ animated: true });
+      }
+    }, 300);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [highlightMessageId, conversationId, fetchAndSetMessages]);
 
   useEffect(() => {
     let isActive = true;
@@ -417,7 +470,7 @@ export default function ChatScreen() {
                 import("@react-native-async-storage/async-storage").then(
                   ({ default: AsyncStorage }) =>
                     AsyncStorage.setItem(
-                      "muse_active_conversation_id",
+                      "cooper_active_conversation_id",
                       String(event.conversation_id)
                     )
                 );
@@ -467,7 +520,17 @@ export default function ChatScreen() {
             );
           },
           onBrowser: (browser) => {
-            updateAgentMessage(agentMessageId, { browser });
+            updateAgentMessage(agentMessageId, (msg) => {
+              if (
+                msg.browser &&
+                msg.browser.id === browser.id &&
+                ["paused_for_user", "paused"].includes(msg.browser.status) &&
+                browser.status === "running"
+              ) {
+                return {};
+              }
+              return { browser };
+            });
           },
           onSandbox: (sandbox) => {
             updateAgentMessage(agentMessageId, { sandbox });
@@ -480,7 +543,7 @@ export default function ChatScreen() {
               browser: msg.browser
                 ? {
                     ...msg.browser,
-                    status: "paused",
+                    status: "paused_for_user",
                   }
                 : msg.browser,
             }));
@@ -624,6 +687,15 @@ export default function ChatScreen() {
               toolApprovalStatus: "pending",
             }));
           },
+          onWrappedReport: (event) => {
+            updateAgentMessage(agentMessageId, (msg) => ({
+              text: mergeActionText(
+                msg.text,
+                event.output ? event.output : event.message
+              ),
+              wrappedCard: event.wrapped_card || null,
+            }));
+          },
           onDone: (event) => {
             if (event.message_id) {
               updateAgentMessage(agentMessageId, (msg) => ({
@@ -676,6 +748,7 @@ export default function ChatScreen() {
       }));
     } finally {
       requestControllerRef.current = null;
+      activeRunIdRef.current = null;
       setIsSending(false);
       setStatusText("");
     }
@@ -698,6 +771,7 @@ export default function ChatScreen() {
     ]);
     setIsSending(true);
     setStatusText(String(agentName) + " is reacting...");
+    activeRunIdRef.current = null;
 
     const controller = new AbortController();
     requestControllerRef.current = controller;
@@ -714,7 +788,9 @@ export default function ChatScreen() {
         {
           signal: controller.signal,
           onEvent: (event) => {
-            if (event.type === "scratchpad_updated") {
+            if (event.type === "run" && event.run_id) {
+              activeRunIdRef.current = event.run_id;
+            } else if (event.type === "scratchpad_updated") {
               pushActivityStep(agentMessageId, event.message);
               updateAgentMessage(agentMessageId, {
                 scratchpad: {
@@ -778,6 +854,15 @@ export default function ChatScreen() {
               toolApprovalStatus: "pending",
             }));
           },
+          onWrappedReport: (event) => {
+            updateAgentMessage(agentMessageId, (msg) => ({
+              text: mergeActionText(
+                msg.text,
+                event.output ? event.output : event.message
+              ),
+              wrappedCard: event.wrapped_card || null,
+            }));
+          },
           onDone: (event) => {
             if (event.message_id) {
               updateAgentMessage(agentMessageId, (msg) => ({
@@ -793,6 +878,27 @@ export default function ChatScreen() {
       );
       refreshConversations();
     } catch (err) {
+      if (
+        (err && err.name === "AbortError") ||
+        (err && err.message && err.message.includes("aborted")) ||
+        (err && err.message && err.message.includes("canceled"))
+      ) {
+        return;
+      }
+      if (activeRunIdRef.current) {
+        try {
+          const recovered = await recoverAgentRun(
+            activeRunIdRef.current,
+            agentMessageId
+          );
+          if (recovered) {
+            refreshConversations();
+            return;
+          }
+        } catch {
+          // Fall through
+        }
+      }
       updateAgentMessage(agentMessageId, (msg) => ({
         text: msg.text
           ? msg.text
@@ -802,6 +908,7 @@ export default function ChatScreen() {
       }));
     } finally {
       requestControllerRef.current = null;
+      activeRunIdRef.current = null;
       setIsSending(false);
       setStatusText("");
     }
@@ -825,13 +932,29 @@ export default function ChatScreen() {
         .map((event) => (event.payload ? event.payload.message : null))
         .filter(Boolean)
         .slice(-8);
+      const streamedText = events
+        .filter((event) => event.kind === "delta" && event.payload?.text)
+        .map((event) => event.payload.text)
+        .join("");
+      const latestBrowserEvent = [...events]
+        .reverse()
+        .find((event) => event.kind === "browser" && event.payload?.browser);
       const done = events.find((event) => event.kind === "done");
-      if (activity.length > 0) {
-        updateAgentMessage(agentMessageId, { activity });
+      if (activity.length > 0 || streamedText) {
+        updateAgentMessage(agentMessageId, {
+          ...(activity.length > 0 ? { activity } : {}),
+          ...(streamedText ? { text: streamedText } : {}),
+        });
+      }
+      if (latestBrowserEvent) {
+        updateBrowserState(latestBrowserEvent.payload.browser);
       }
       if (done) {
         if (done.payload && done.payload.conversation_id) {
           adoptCurrentConversation(done.payload.conversation_id);
+        }
+        if (done.payload && done.payload.browser) {
+          updateBrowserState(done.payload.browser);
         }
         updateAgentMessage(agentMessageId, (msg) => ({
           text:
@@ -856,10 +979,63 @@ export default function ChatScreen() {
     return false;
   }
 
+  function updateBrowserState(browserPayload) {
+    if (!browserPayload || !browserPayload.id) {
+      return;
+    }
+    setMessages((currentMessages) =>
+      currentMessages.map((message) =>
+        message.browser && message.browser.id === browserPayload.id
+          ? { ...message, browser: browserPayload }
+          : message
+      )
+    );
+  }
+
+  async function handleTakeOverBrowser(runId) {
+    if (!runId) {
+      return;
+    }
+    setStatusText("Pausing browser for takeover...");
+    try {
+      const updated = await pauseBrowserRun(runId);
+      updateBrowserState(updated);
+      setStatusText("");
+    } catch (error) {
+      setStatusText(
+        error && error.message ? error.message : "Could not pause browser"
+      );
+    }
+  }
+
+  async function handleOpenBrowserSession(runId) {
+    if (!runId || resumingRunId) {
+      return;
+    }
+    setResumingRunId(runId);
+    setStatusText("Restoring browser session...");
+    try {
+      const updated = await openBrowserRun(runId);
+      updateBrowserState(updated);
+      setStatusText("");
+    } catch (error) {
+      setStatusText(
+        error && error.message ? error.message : "Could not reopen browser"
+      );
+    } finally {
+      setResumingRunId(null);
+    }
+  }
+
   function handleStop() {
+    const runId = activeRunIdRef.current;
+    activeRunIdRef.current = null;
     if (requestControllerRef.current) {
       requestControllerRef.current.abort();
       requestControllerRef.current = null;
+    }
+    if (runId) {
+      cancelAgentRun(runId).catch(() => {});
     }
     setIsSending(false);
     setStatusText("");
@@ -871,25 +1047,68 @@ export default function ChatScreen() {
     }
 
     setResumingRunId(runId);
-    setStatusText("Resuming browser...");
+    setStatusText("Handing control back to " + String(agentName) + "...");
+    setMessages((currentMessages) =>
+      currentMessages.map((message) =>
+        message.browser && message.browser.id === runId
+          ? {
+              ...message,
+              browser: { ...message.browser, status: "resuming" },
+            }
+          : message
+      )
+    );
 
     try {
       let browser = await resumeBrowserRun(runId);
+      updateBrowserState(browser);
+
+      if (["paused_for_user", "paused"].includes(browser.status)) {
+        setStatusText(
+          browser.pause_reason
+            ? browser.pause_reason
+            : "Complete login in the live browser, then tap Done — Resume."
+        );
+        return;
+      }
+
+      if (browser.continuation_run_id) {
+        const contMessageId = "agent-" + String(Date.now());
+        setMessages((currentMessages) => [
+          ...currentMessages,
+          {
+            id: contMessageId,
+            sender: "agent",
+            text: "",
+            activity: [],
+            scratchpad: null,
+            activeSpecialist: null,
+          },
+        ]);
+        setStatusText(String(agentName) + " is continuing...");
+        const recovered = await recoverAgentRun(
+          browser.continuation_run_id,
+          contMessageId
+        );
+        if (!recovered) {
+          const latestBrowser = await getBrowserRun(runId).catch(() => null);
+          if (latestBrowser) {
+            updateBrowserState(latestBrowser);
+          }
+        }
+        if (conversationId) {
+          await fetchAndSetMessages(conversationId, true);
+        }
+        refreshConversations();
+        setStatusText("");
+        return;
+      }
 
       for (let attempt = 0; attempt < 90; attempt += 1) {
-        setMessages((currentMessages) =>
-          currentMessages.map((message) =>
-            message.browser && message.browser.id === runId
-              ? {
-                  ...message,
-                  browser,
-                }
-              : message
-          )
-        );
+        updateBrowserState(browser);
 
         if (
-          ["completed", "failed", "stopped", "timed_out"].includes(
+          ["completed", "failed", "stopped", "timed_out", "paused_for_user", "expired"].includes(
             browser.status
           )
         ) {
@@ -903,12 +1122,16 @@ export default function ChatScreen() {
 
       if (conversationId && browser.status === "completed") {
         setStatusText(String(agentName) + " is finalizing results...");
-        for (let poll = 0; poll < 8; poll += 1) {
-          await wait(2000);
+        for (let poll = 0; poll < 5; poll += 1) {
+          await wait(1500);
           await fetchAndSetMessages(conversationId, true);
         }
       }
     } catch (error) {
+      const latestBrowser = await getBrowserRun(runId).catch(() => null);
+      if (latestBrowser) {
+        updateBrowserState(latestBrowser);
+      }
       setStatusText(
         error && error.message ? error.message : "Could not resume browser"
       );
@@ -1312,7 +1535,10 @@ export default function ChatScreen() {
               <MessageBubble
                 key={item.id}
                 message={item}
+                agentName={agentName}
+                onTakeOverBrowser={handleTakeOverBrowser}
                 onResumeBrowser={handleResumeBrowser}
+                onOpenBrowserSession={handleOpenBrowserSession}
                 onConfirmSchedule={handleConfirmSchedule}
                 onEditSchedule={handleEditSchedule}
                 onCancelSchedule={handleCancelSchedule}

@@ -2,26 +2,47 @@ import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 
+import threading
+from uuid import uuid4
+
+from ..agent_run_service import create_agent_run_record, schedule_inngest_fallback, start_background_agent_run
 from ..auth import CurrentUser, get_current_user
-from ..browser_runtime import browser_response, create_browser_record, refresh_browser_record
+from ..browser_runtime import (
+    browser_response,
+    close_browser_session,
+    create_browser_record,
+    inspect_and_prepare_resume,
+    list_pending_browser_runs,
+    open_browser_run_for_user,
+    pause_browser_run_for_user,
+    refresh_browser_record,
+    refresh_browser_session_state,
+)
 from ..browser_service import BROWSERBASE_TERMINAL_STATUSES, BrowserbaseError, get_browser_run, resume_browser_run, stop_browser_run
 from ..callback_urls import validate_callback_url
-from ..composio_service import authorize_tool, composio_is_configured, disconnect_account, get_tool_states
+from ..composio_service import authorize_tool, composio_is_configured, disconnect_account, get_tool_states, is_tool_available
+from ..tool_registry import TOOLS_BY_ID
+from ..heartbeat_service import ensure_user_heartbeat_setup
 from ..conversation_service import ensure_conversation_access, get_agent_session
 from ..database import SessionLocal
-from ..inngest_service import queue_browser_resumed_event
-from ..models import BrowserRun, PushToken, SwiggyConnection, SwiggyOAuthState, TaskRun, Tool
+from ..inngest_service import (
+    inngest_is_configured,
+    queue_browser_resumed_event,
+    send_agent_run_event,
+    send_browser_resumed_event,
+)
+from ..models import AgentRun, BrowserRun, PushToken, SwiggyConnection, SwiggyOAuthState, TaskRun, Tool
 from ..runtime_utils import as_utc, log_internal_error, public_error
 from ..schemas import BrowserRunCreate, BrowserRunResponse, BrowserRunResume, PushTokenCreate, SwiggyOAuthStartResponse, ToolConnectRequest, ToolConnectResponse, ToolResponse
 from ..swiggy_runtime import swiggy_status
-from ..swiggy_service import SwiggyError, append_query, build_authorization_url, create_pkce_pair, decrypt_secret, encrypt_secret, exchange_authorization_code, register_dynamic_client, swiggy_is_configured
+from ..swiggy_service import SwiggyError, append_query, build_authorization_url, create_pkce_pair, decrypt_secret, encrypt_secret, exchange_authorization_code, register_dynamic_client, resolve_swiggy_redirect_uri, swiggy_is_configured
 
 
-logger = logging.getLogger("muse_ai")
+logger = logging.getLogger("cooper_ai")
 router = APIRouter()
 
 
@@ -37,9 +58,16 @@ def make_tool_response(tool: Tool, state: dict):
     )
 
 
+def _swiggy_redirect_uri(request: Request) -> str:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+    return resolve_swiggy_redirect_uri(proto, host)
+
+
 @router.get("/api/swiggy/oauth/start", response_model=SwiggyOAuthStartResponse)
 def start_swiggy_oauth(
     callback_url: str,
+    request: Request,
     current_user: CurrentUser = Depends(get_current_user),
 ):
     app_callback_url = validate_callback_url(callback_url)
@@ -51,9 +79,10 @@ def start_swiggy_oauth(
             detail="Swiggy ordering is not configured on this backend",
         )
 
+    redirect_uri = _swiggy_redirect_uri(request)
     try:
         verifier, challenge = create_pkce_pair()
-        client_id = register_dynamic_client()
+        client_id = register_dynamic_client(redirect_uri=redirect_uri)
     except SwiggyError as error:
         raise HTTPException(
             status_code=error.status_code or 502,
@@ -78,6 +107,7 @@ def start_swiggy_oauth(
             state_value,
             challenge,
             client_id,
+            redirect_uri=redirect_uri,
         ),
         callback_url=app_callback_url,
     )
@@ -85,6 +115,7 @@ def start_swiggy_oauth(
 
 @router.get("/api/swiggy/oauth/callback")
 def finish_swiggy_oauth(
+    request: Request,
     code: str | None = None,
     state: str | None = None,
     error: str | None = None,
@@ -112,11 +143,13 @@ def finish_swiggy_oauth(
                 append_query(app_callback_url, status="cancelled")
             )
 
+        redirect_uri = _swiggy_redirect_uri(request)
         try:
             token_data = exchange_authorization_code(
                 code,
                 verifier,
                 oauth_state.client_id,
+                redirect_uri=redirect_uri,
             )
         except SwiggyError:
             logger.exception("Swiggy OAuth token exchange failed")
@@ -190,7 +223,11 @@ def register_push_token(
 @router.get("/api/tools", response_model=list[ToolResponse])
 def get_tools(current_user: CurrentUser = Depends(get_current_user)):
     with SessionLocal() as database:
-        tools = database.scalars(select(Tool).order_by(Tool.name)).all()
+        tools = [
+            tool
+            for tool in database.scalars(select(Tool).order_by(Tool.name)).all()
+            if tool.id in TOOLS_BY_ID and is_tool_available(tool.id)
+        ]
 
         if not composio_is_configured():
             states = {
@@ -213,7 +250,8 @@ def get_tools(current_user: CurrentUser = Depends(get_current_user)):
                     ),
                 ) from error
 
-        return [make_tool_response(tool, states[tool.id]) for tool in tools]
+        default_state = {"connected": False, "account": None, "account_id": None}
+        return [make_tool_response(tool, states.get(tool.id, default_state)) for tool in tools]
 
 
 @router.post("/api/tools/{tool_id}/connect", response_model=ToolConnectResponse)
@@ -232,19 +270,12 @@ def connect_tool(tool_id: str, payload: ToolConnectRequest, current_user: Curren
             if session is None:
                 raise RuntimeError("COMPOSIO_API_KEY is missing")
 
+            ensure_user_heartbeat_setup(database, current_user.id)
             connection = authorize_tool(session, tool_id, callback_url)
         except ValueError as error:
-            error_id = log_internal_error(
-                "Tool connection request was rejected",
-                tool_id=tool_id,
-                user_id=current_user.id,
-            )
             raise HTTPException(
                 status_code=400,
-                detail=public_error(
-                    "Could not start the tool connection.",
-                    error_id,
-                ),
+                detail=str(error),
             ) from error
         except Exception as error:
             error_id = log_internal_error(
@@ -340,7 +371,14 @@ def get_owned_browser_run(database, run_id: str, user_id: str):
     return run
 
 
+@router.get("/api/browser/pending", response_model=list[BrowserRunResponse])
+def pending_browser_runs(current_user: CurrentUser = Depends(get_current_user)):
+    with SessionLocal() as database:
+        return list_pending_browser_runs(database, current_user.id)
+
+
 @router.get("/api/browser/runs/{run_id}", response_model=BrowserRunResponse)
+@router.get("/api/browser/{run_id}/status", response_model=BrowserRunResponse)
 def browser_run_status(run_id: str, current_user: CurrentUser = Depends(get_current_user)):
     with SessionLocal() as database:
         run = get_owned_browser_run(database, run_id, current_user.id)
@@ -361,16 +399,58 @@ def browser_run_status(run_id: str, current_user: CurrentUser = Depends(get_curr
                         error_id,
                     ),
                 ) from error
+        else:
+            refresh_browser_session_state(database, run)
 
         return browser_response(run)
 
 
+@router.post("/api/browser/{run_id}/pause", response_model=BrowserRunResponse)
+def pause_browser_run(
+    run_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        run = get_owned_browser_run(database, run_id, current_user.id)
+        if (run.status or "").lower() in {"completed", "failed", "stopped"}:
+            raise HTTPException(status_code=409, detail="Browser run already finished")
+        if (run.status or "").lower() == "paused_for_user":
+            return browser_response(run)
+        updated = pause_browser_run_for_user(
+            database,
+            run,
+            reason="User took manual control of the live browser",
+        )
+        return browser_response(updated)
+
+
+@router.post("/api/browser/{run_id}/open", response_model=BrowserRunResponse)
+async def open_browser_run(
+    run_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        get_owned_browser_run(database, run_id, current_user.id)
+
+    try:
+        return await open_browser_run_for_user(run_id, current_user.id)
+    except BrowserbaseError as error:
+        error_id = log_internal_error(
+            "Browser open/recovery failed",
+            browser_run_id=run_id,
+            user_id=current_user.id,
+        )
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=public_error("Could not open the live browser.", error_id),
+        ) from error
+
+
 def _continue_chat_after_browser_resume(browser_run_id: str, user_id: str, conversation_id: str):
     import asyncio
-    from uuid import uuid4
-    from ..agent_run_service import create_agent_run_record, execute_agent_run
+    from ..agent_run_service import execute_agent_run
     from ..browser_runtime import wait_for_browser_agent_task
-    from ..inngest_service import inngest_is_configured, queue_agent_run_event
+    from ..inngest_service import queue_agent_run_event
 
     try:
         result_text = wait_for_browser_agent_task(browser_run_id)
@@ -409,78 +489,203 @@ def _continue_chat_after_browser_resume(browser_run_id: str, user_id: str, conve
 
 
 @router.post("/api/browser/runs/{run_id}/resume", response_model=BrowserRunResponse)
-def continue_browser_run(
+@router.post("/api/browser/{run_id}/resume", response_model=BrowserRunResponse)
+async def continue_browser_run(
     run_id: str,
-    payload: BrowserRunResume,
+    payload: BrowserRunResume | None = None,
     current_user: CurrentUser = Depends(get_current_user),
 ):
-    if not payload.message.strip():
-        raise HTTPException(status_code=422, detail="Resume message cannot be empty")
+    resume_message = (
+        (payload.message if payload and payload.message else None)
+        or "Continue now that the requested input is complete."
+    ).strip()
 
     with SessionLocal() as database:
         run = get_owned_browser_run(database, run_id, current_user.id)
+        is_legacy_agent_run = bool(run.provider_run_id)
 
-        try:
-            run_data = resume_browser_run(run.provider_run_id, payload.message)
-            refresh_browser_record(database, run, run_data)
-        except BrowserbaseError as error:
-            error_id = log_internal_error(
-                "Browser resume failed",
-                browser_run_id=run.id,
-                user_id=current_user.id,
-            )
-            raise HTTPException(
-                status_code=error.status_code,
-                detail=public_error(
-                    "Could not resume the browser task.",
-                    error_id,
-                ),
-            ) from error
+    if is_legacy_agent_run:
+        with SessionLocal() as database:
+            run = get_owned_browser_run(database, run_id, current_user.id)
+            try:
+                run_data = resume_browser_run(run.provider_run_id, resume_message)
+                refresh_browser_record(database, run, run_data)
+            except BrowserbaseError as error:
+                error_id = log_internal_error(
+                    "Browser resume failed",
+                    browser_run_id=run.id,
+                    user_id=current_user.id,
+                )
+                raise HTTPException(
+                    status_code=error.status_code,
+                    detail=public_error("Could not resume the browser task.", error_id),
+                ) from error
 
-        if run.task_id:
+            if run.task_id:
+                task_run = database.scalar(
+                    select(TaskRun)
+                    .where(TaskRun.browser_run_id == run.id)
+                    .order_by(TaskRun.created_at.desc())
+                    .limit(1)
+                )
+                if task_run:
+                    task_run.status = "running"
+                    task_run.error = None
+                    database.commit()
+                    queue_browser_resumed_event(run.id)
+            elif run.conversation_id:
+                threading.Thread(
+                    target=_continue_chat_after_browser_resume,
+                    args=(run.id, current_user.id, run.conversation_id),
+                    daemon=True,
+                ).start()
+            return browser_response(run)
+
+    try:
+        prep = await inspect_and_prepare_resume(run_id, current_user.id)
+    except BrowserbaseError as error:
+        error_id = log_internal_error(
+            "Browser resume failed",
+            browser_run_id=run_id,
+            user_id=current_user.id,
+        )
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=public_error("Could not resume the browser task.", error_id),
+        ) from error
+
+    if prep.get("needs_user_login"):
+        return prep["response"]
+
+    continuation_prompt = (
+        f"[System: User completed browser takeover for browser run {run_id}. "
+        f"{resume_message}\n"
+        f"Current URL: {prep.get('url') or ''}\n"
+        f"Page Title: {prep.get('title') or ''}\n\n"
+        f"Scrubbed Page Snapshot:\n{prep.get('snapshot') or ''}\n\n"
+        "Continue and complete the original request using this live browser session.]"
+    )
+
+    with SessionLocal() as database:
+        run = get_owned_browser_run(database, run_id, current_user.id)
+        task_id = run.task_id
+        conversation_id = run.conversation_id
+        task_run_id = None
+        last_tz = "UTC"
+
+        if task_id:
             task_run = database.scalar(
                 select(TaskRun)
                 .where(TaskRun.browser_run_id == run.id)
                 .order_by(TaskRun.created_at.desc())
                 .limit(1)
             )
-
+            if task_run is None:
+                task_run = database.scalar(
+                    select(TaskRun)
+                    .where(
+                        TaskRun.task_id == task_id,
+                        TaskRun.user_id == current_user.id,
+                        TaskRun.status == "paused",
+                    )
+                    .order_by(TaskRun.created_at.desc())
+                    .limit(1)
+                )
             if task_run:
                 task_run.status = "running"
                 task_run.error = None
                 database.commit()
-                queue_browser_resumed_event(run.id)
-        elif run.conversation_id:
-            import threading
+                task_run_id = task_run.id
+        elif conversation_id:
+            latest_agent_run = database.scalar(
+                select(AgentRun)
+                .where(AgentRun.conversation_id == conversation_id)
+                .order_by(AgentRun.created_at.desc())
+                .limit(1)
+            )
+            if latest_agent_run and latest_agent_run.timezone:
+                last_tz = latest_agent_run.timezone
+
+    if task_id and task_run_id is not None:
+        dispatched = False
+        if inngest_is_configured():
+            dispatched = (
+                await send_browser_resumed_event(run_id, resume_prompt=continuation_prompt)
+            ) is not None
+        if not dispatched:
+            from ..task_runtime import execute_task_run
 
             threading.Thread(
-                target=_continue_chat_after_browser_resume,
-                args=(run.id, current_user.id, run.conversation_id),
+                target=execute_task_run,
+                args=(task_run_id,),
+                kwargs={
+                    "resume_browser_run_id": run_id,
+                    "resume_prompt": continuation_prompt,
+                },
                 daemon=True,
             ).start()
+        return prep["response"]
 
-        return browser_response(run)
+    if conversation_id:
+        follow_up_run_id = str(uuid4())
+        dispatch_mode = "inngest" if inngest_is_configured() else "direct"
+        with SessionLocal() as database:
+            create_agent_run_record(
+                database,
+                run_id=follow_up_run_id,
+                user_id=current_user.id,
+                conversation_id=conversation_id,
+                prompt=continuation_prompt,
+                timezone=last_tz,
+                callback_url=None,
+                dispatch_mode=dispatch_mode,
+            )
+
+        dispatched_inngest = False
+        if dispatch_mode == "inngest":
+            res = await send_agent_run_event(follow_up_run_id)
+            dispatched_inngest = res is not None
+        if dispatched_inngest:
+            schedule_inngest_fallback(follow_up_run_id)
+        else:
+            start_background_agent_run(follow_up_run_id)
+
+        resp = prep["response"]
+        resp.continuation_run_id = follow_up_run_id
+        return resp
+
+    return prep["response"]
+
 
 @router.post("/api/browser/runs/{run_id}/stop", response_model=BrowserRunResponse)
-def end_browser_run(run_id: str, current_user: CurrentUser = Depends(get_current_user)):
+@router.post("/api/browser/{run_id}/stop", response_model=BrowserRunResponse)
+async def end_browser_run(run_id: str, current_user: CurrentUser = Depends(get_current_user)):
     with SessionLocal() as database:
         run = get_owned_browser_run(database, run_id, current_user.id)
+        is_legacy = bool(run.provider_run_id)
 
-        try:
-            run_data = stop_browser_run(run.provider_run_id)
-            refresh_browser_record(database, run, run_data)
-        except BrowserbaseError as error:
-            error_id = log_internal_error(
-                "Browser stop failed",
-                browser_run_id=run.id,
-                user_id=current_user.id,
-            )
-            raise HTTPException(
-                status_code=error.status_code,
-                detail=public_error(
-                    "Could not stop the browser task.",
-                    error_id,
-                ),
-            ) from error
+    if is_legacy:
+        with SessionLocal() as database:
+            run = get_owned_browser_run(database, run_id, current_user.id)
+            try:
+                run_data = stop_browser_run(run.provider_run_id)
+                refresh_browser_record(database, run, run_data)
+            except BrowserbaseError as error:
+                error_id = log_internal_error(
+                    "Browser stop failed",
+                    browser_run_id=run.id,
+                    user_id=current_user.id,
+                )
+                raise HTTPException(
+                    status_code=error.status_code,
+                    detail=public_error(
+                        "Could not stop the browser task.",
+                        error_id,
+                    ),
+                ) from error
+            return browser_response(run)
 
+    await close_browser_session(run_id, status="stopped")
+    with SessionLocal() as database:
+        run = get_owned_browser_run(database, run_id, current_user.id)
         return browser_response(run)

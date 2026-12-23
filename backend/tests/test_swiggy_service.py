@@ -38,6 +38,21 @@ class SwiggyServiceTests(unittest.TestCase):
         self.assertEqual(order_status(payload), "OUT_FOR_DELIVERY")
         self.assertEqual(order_eta_minutes(payload), 2)
 
+    def test_resolve_swiggy_redirect_uri_uses_request_host_when_unset(self):
+        from unittest.mock import patch
+        from app import swiggy_service
+
+        with patch.object(swiggy_service, "SWIGGY_OAUTH_REDIRECT_URI", ""):
+            self.assertEqual(
+                swiggy_service.resolve_swiggy_redirect_uri("https", "cooper.onrender.com"),
+                "https://cooper.onrender.com/api/swiggy/oauth/callback",
+            )
+        with patch.object(swiggy_service, "SWIGGY_OAUTH_REDIRECT_URI", "https://custom.test/cb"):
+            self.assertEqual(
+                swiggy_service.resolve_swiggy_redirect_uri("https", "cooper.onrender.com"),
+                "https://custom.test/cb",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -9,6 +10,7 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { AVATARS, DEFAULT_AVATAR_ID, getAvatarSource } from "../constants/avatars";
 import { useAppTheme } from "../context/ThemeContext";
 
 const colors = [
@@ -24,6 +26,7 @@ export default function AgentEditorModal({
   visible,
   initialName,
   initialColor,
+  initialAvatar,
   onClose,
   onSave,
 }) {
@@ -32,10 +35,39 @@ export default function AgentEditorModal({
   const [selectedColor, setSelectedColor] = useState(
     initialColor || "#2563EB"
   );
+  const [selectedAvatar, setSelectedAvatar] = useState(
+    initialAvatar || DEFAULT_AVATAR_ID
+  );
+  const [previewShy, setPreviewShy] = useState(false);
+  const timerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  function triggerPreviewShy() {
+    setPreviewShy(true);
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+    }
+    timerRef.current = setTimeout(() => {
+      setPreviewShy(false);
+      timerRef.current = null;
+    }, 2200);
+  }
+
+  function handleSelectAvatar(id) {
+    setSelectedAvatar(id);
+    triggerPreviewShy();
+  }
 
   function handleSave() {
     const cleanName = name.trim() || "Cooper";
-    onSave(cleanName, selectedColor);
+    onSave(cleanName, selectedColor, selectedAvatar);
   }
 
   return (
@@ -52,60 +84,110 @@ export default function AgentEditorModal({
         <SafeAreaView style={[styles.sheet, { backgroundColor: themeColors.elevated }]} edges={["bottom"]}>
           <View style={[styles.handle, { backgroundColor: themeColors.border }]} />
 
-          <Text style={[styles.title, { color: themeColors.text }]}>Customize your agent</Text>
-          <Text style={[styles.subtitle, { color: themeColors.textSecondary }]}>
-            Change the name and accent color.
-          </Text>
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+            <Text style={[styles.title, { color: themeColors.text }]}>Customize your agent</Text>
+            <Text style={[styles.subtitle, { color: themeColors.textSecondary }]}>
+              Choose a character, name, and accent color.
+            </Text>
 
-          <View
-            style={[
-              styles.avatarGlow,
-              { backgroundColor: `${selectedColor}20` },
-            ]}
-          >
-            <Image
-              source={require("../../assets/cooper_mascot.jpg")}
-              style={styles.avatar}
-              contentFit="cover"
-            />
-          </View>
-
-          <Text style={[styles.label, { color: themeColors.textSecondary }]}>AGENT NAME</Text>
-
-          <TextInput
-            style={[styles.input, { backgroundColor: themeColors.input, borderColor: themeColors.border, color: themeColors.text }]}
-            value={name}
-            onChangeText={setName}
-            placeholder="Agent name"
-            placeholderTextColor={themeColors.textMuted}
-            maxLength={20}
-          />
-
-          <Text style={[styles.label, { color: themeColors.textSecondary }]}>ACCENT COLOR</Text>
-
-          <View style={styles.colorRow}>
-            {colors.map((color) => (
-              <Pressable
-                key={color}
-                style={[
-                  styles.colorButton,
-                  { backgroundColor: color },
-                  selectedColor === color && styles.selectedColor,
-                ]}
-                onPress={() => setSelectedColor(color)}
+            <Pressable
+              style={[
+                styles.avatarGlow,
+                { backgroundColor: `${selectedColor}20` },
+              ]}
+              onPress={triggerPreviewShy}
+            >
+              <Image
+                source={getAvatarSource(selectedAvatar, previewShy ? "shy" : "static")}
+                style={styles.avatar}
+                contentFit="cover"
+                transition={0}
+                autoplay
               />
-            ))}
-          </View>
-
-          <View style={styles.actions}>
-            <Pressable style={[styles.cancelButton, { borderColor: themeColors.border }]} onPress={onClose}>
-              <Text style={[styles.cancelText, { color: themeColors.textSecondary }]}>Cancel</Text>
             </Pressable>
 
-            <Pressable style={styles.saveButton} onPress={handleSave}>
-              <Text style={styles.saveText}>Save changes</Text>
-            </Pressable>
-          </View>
+            <Text style={[styles.label, { color: themeColors.textSecondary }]}>CHARACTER</Text>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.avatarRow}
+            >
+              {AVATARS.map((item) => {
+                const isSelected = selectedAvatar === item.id;
+                return (
+                  <Pressable
+                    key={item.id}
+                    style={[
+                      styles.avatarOption,
+                      {
+                        borderColor: isSelected ? selectedColor : themeColors.border,
+                        backgroundColor: isSelected
+                          ? `${selectedColor}18`
+                          : themeColors.surface,
+                      },
+                    ]}
+                    onPress={() => handleSelectAvatar(item.id)}
+                  >
+                    <Image
+                      source={item.static}
+                      style={styles.optionThumb}
+                      contentFit="cover"
+                    />
+                    <Text
+                      style={[
+                        styles.optionName,
+                        { color: isSelected ? selectedColor : themeColors.text },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <Text style={[styles.label, { color: themeColors.textSecondary }]}>AGENT NAME</Text>
+
+            <TextInput
+              style={[styles.input, { backgroundColor: themeColors.input, borderColor: themeColors.border, color: themeColors.text }]}
+              value={name}
+              onChangeText={setName}
+              placeholder="Agent name"
+              placeholderTextColor={themeColors.textMuted}
+              maxLength={20}
+            />
+
+            <Text style={[styles.label, { color: themeColors.textSecondary }]}>ACCENT COLOR</Text>
+
+            <View style={styles.colorRow}>
+              {colors.map((color) => (
+                <Pressable
+                  key={color}
+                  style={[
+                    styles.colorButton,
+                    { backgroundColor: color },
+                    selectedColor === color && styles.selectedColor,
+                  ]}
+                  onPress={() => setSelectedColor(color)}
+                />
+              ))}
+            </View>
+
+            <View style={styles.actions}>
+              <Pressable style={[styles.cancelButton, { borderColor: themeColors.border }]} onPress={onClose}>
+                <Text style={[styles.cancelText, { color: themeColors.textSecondary }]}>Cancel</Text>
+              </Pressable>
+
+              <Pressable
+                style={[styles.saveButton, { backgroundColor: selectedColor }]}
+                onPress={handleSave}
+              >
+                <Text style={styles.saveText}>Save changes</Text>
+              </Pressable>
+            </View>
+          </ScrollView>
         </SafeAreaView>
       </View>
     </Modal>
@@ -120,9 +202,10 @@ const styles = StyleSheet.create({
   },
 
   sheet: {
+    maxHeight: "88%",
     paddingHorizontal: 22,
     paddingTop: 10,
-    paddingBottom: 12,
+    paddingBottom: 14,
     borderTopLeftRadius: 26,
     borderTopRightRadius: 26,
     backgroundColor: "#FFFFFF",
@@ -132,7 +215,7 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     width: 42,
     height: 5,
-    marginBottom: 18,
+    marginBottom: 16,
     borderRadius: 3,
     backgroundColor: "#CBD5E1",
   },
@@ -151,9 +234,9 @@ const styles = StyleSheet.create({
 
   avatarGlow: {
     alignSelf: "center",
-    padding: 12,
-    marginVertical: 22,
-    borderRadius: 50,
+    padding: 10,
+    marginVertical: 16,
+    borderRadius: 52,
   },
 
   avatar: {
@@ -169,9 +252,35 @@ const styles = StyleSheet.create({
     fontWeight: "800",
   },
 
+  avatarRow: {
+    gap: 10,
+    paddingBottom: 18,
+  },
+
+  avatarOption: {
+    width: 72,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    borderWidth: 1.5,
+    borderRadius: 14,
+    alignItems: "center",
+  },
+
+  optionThumb: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    marginBottom: 5,
+  },
+
+  optionName: {
+    fontSize: 11.5,
+    fontWeight: "700",
+  },
+
   input: {
-    height: 50,
-    marginBottom: 20,
+    height: 48,
+    marginBottom: 18,
     paddingHorizontal: 14,
     borderWidth: 1,
     borderColor: "#E2E8F0",
@@ -183,7 +292,7 @@ const styles = StyleSheet.create({
 
   colorRow: {
     flexDirection: "row",
-    marginBottom: 25,
+    marginBottom: 22,
   },
 
   colorButton: {

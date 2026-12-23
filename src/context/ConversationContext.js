@@ -10,8 +10,10 @@ import {
   getSettings,
   saveSettings,
 } from "../services/api";
+import { DEFAULT_AVATAR_ID } from "../constants/avatars";
 
-const ACTIVE_CONVERSATION_STORAGE_KEY = "muse_active_conversation_id";
+const ACTIVE_CONVERSATION_STORAGE_KEY = "cooper_active_conversation_id";
+const AVATAR_STORAGE_KEY = "cooper_avatar_id";
 const ConversationContext = createContext(null);
 
 export function ConversationProvider({ children }) {
@@ -20,6 +22,8 @@ export function ConversationProvider({ children }) {
   const [messageRefreshKey, setMessageRefreshKey] = useState(0);
   const [agentName, setAgentName] = useState("Cooper");
   const [accentColor, setAccentColor] = useState("#2563EB");
+  const [agentAvatar, setAgentAvatar] = useState(DEFAULT_AVATAR_ID);
+  const [isAgentResponding, setIsAgentResponding] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
 
   useEffect(() => {
@@ -34,12 +38,24 @@ export function ConversationProvider({ children }) {
       })
       .catch(() => {});
 
+    AsyncStorage.getItem(AVATAR_STORAGE_KEY)
+      .then((savedAvatar) => {
+        if (active && savedAvatar) {
+          setAgentAvatar(savedAvatar);
+        }
+      })
+      .catch(() => {});
+
     getSettings()
       .then((settings) => {
         if (active) {
           setAgentName(settings.agent_name);
           setAccentColor(settings.accent_color);
           setNotificationsEnabled(settings.notifications_enabled);
+          if (settings.avatar_id) {
+            setAgentAvatar(settings.avatar_id);
+            AsyncStorage.setItem(AVATAR_STORAGE_KEY, String(settings.avatar_id)).catch(() => {});
+          }
         }
       })
       .catch(() => {});
@@ -69,14 +85,19 @@ export function ConversationProvider({ children }) {
   }
 
   async function updateSettings(changes) {
+    const nextAvatar = changes.avatar_id ?? agentAvatar;
     const settings = await saveSettings({
       agent_name: changes.agent_name ?? agentName,
       accent_color: changes.accent_color ?? accentColor,
+      avatar_id: nextAvatar,
       notifications_enabled:
         changes.notifications_enabled ?? notificationsEnabled,
     });
     setAgentName(settings.agent_name);
     setAccentColor(settings.accent_color);
+    const resolvedAvatar = settings.avatar_id || nextAvatar;
+    setAgentAvatar(resolvedAvatar);
+    AsyncStorage.setItem(AVATAR_STORAGE_KEY, String(resolvedAvatar)).catch(() => {});
     setNotificationsEnabled(settings.notifications_enabled);
     return settings;
   }
@@ -92,6 +113,9 @@ export function ConversationProvider({ children }) {
         refreshMessages,
         agentName,
         accentColor,
+        agentAvatar,
+        isAgentResponding,
+        setIsAgentResponding,
         notificationsEnabled,
         updateSettings,
       }}

@@ -1,18 +1,47 @@
+import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { usePathname } from "expo-router";
+import { DEFAULT_AVATAR_ID, getAvatarSource } from "../constants/avatars";
 import { useAppTheme } from "../context/ThemeContext";
 
 export default function AppHeader({
   agentName = "Cooper",
   accentColor = "#2563EB",
+  avatarId = DEFAULT_AVATAR_ID,
+  isResponding = false,
   onMenuPress,
   onMorePress,
+  onEditAgent,
 }) {
   const { colors } = useAppTheme();
   const pathname = usePathname();
   const isChatTab = !pathname || pathname === "/chat" || pathname.endsWith("/chat");
+  const [isShy, setIsShy] = useState(false);
+  const shyTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (shyTimerRef.current) {
+        clearTimeout(shyTimerRef.current);
+      }
+    };
+  }, []);
+
+  function handleAvatarTouch() {
+    setIsShy(true);
+    if (shyTimerRef.current) {
+      clearTimeout(shyTimerRef.current);
+    }
+    shyTimerRef.current = setTimeout(() => {
+      setIsShy(false);
+      shyTimerRef.current = null;
+    }, 2400);
+  }
+
+  const avatarMode = isResponding ? "focus" : isShy ? "shy" : "static";
+  const avatarSource = getAvatarSource(avatarId, avatarMode);
 
   return (
     <View style={[styles.header, { backgroundColor: colors.background }]}>
@@ -37,22 +66,34 @@ export default function AppHeader({
       </Pressable>
 
       <View style={styles.centerSection}>
-        <Image
-          source={require("../../assets/cooper_mascot.jpg")}
-          style={[styles.avatar, { backgroundColor: colors.surfaceTertiary }]}
-          contentFit="cover"
-        />
+        <Pressable
+          accessibilityLabel={`${agentName} avatar`}
+          accessibilityRole="button"
+          onPress={handleAvatarTouch}
+          hitSlop={6}
+        >
+          <Image
+            source={avatarSource}
+            style={[styles.avatar, { backgroundColor: colors.surfaceTertiary }]}
+            contentFit="cover"
+            transition={0}
+            autoplay
+          />
+        </Pressable>
 
-        <View
+        <Pressable
+          accessibilityLabel={`Customize ${agentName}`}
+          accessibilityRole="button"
           style={[
             styles.namePill,
             { backgroundColor: colors.elevated, shadowColor: colors.shadow },
           ]}
+          onPress={onEditAgent}
         >
           <Text style={[styles.agentName, { color: accentColor }]}>
             {agentName}
           </Text>
-        </View>
+        </Pressable>
       </View>
 
       {isChatTab ? (

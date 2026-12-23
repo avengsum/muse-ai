@@ -9,7 +9,7 @@ import {
 import { Appearance, useColorScheme } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-const THEME_STORAGE_KEY = "muse_theme_preference";
+const THEME_STORAGE_KEY = "cooper_theme_preference";
 const VALID_PREFERENCES = new Set(["system", "light", "dark"]);
 
 const LIGHT_COLORS = Object.freeze({

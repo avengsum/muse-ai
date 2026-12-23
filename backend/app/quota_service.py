@@ -10,7 +10,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROJECT_DIR = BACKEND_DIR.parent
 
 # ==============================================================================
-# INSTANT KILL SWITCH: Set to False (or MUSE_ENFORCE_QUESTION_LIMIT=false in .env)
+# INSTANT KILL SWITCH: Set to False (or COOPER_ENFORCE_QUESTION_LIMIT=false in .env)
 # to disable the 3-question limit immediately.
 # ==============================================================================
 ENFORCE_QUESTION_LIMIT: bool = True
@@ -20,14 +20,14 @@ MAX_FREE_QUESTIONS: int = 3
 def is_limit_enabled() -> bool:
     load_dotenv(BACKEND_DIR / ".env", override=True)
     load_dotenv(PROJECT_DIR / ".env", override=True)
-    env_val = os.getenv("MUSE_ENFORCE_QUESTION_LIMIT")
+    env_val = os.getenv("COOPER_ENFORCE_QUESTION_LIMIT")
     if env_val is not None and env_val.strip() != "":
         return env_val.strip().lower() in {"true", "1", "yes", "on"}
     return ENFORCE_QUESTION_LIMIT
 
 
 def get_max_questions() -> int:
-    env_max = os.getenv("MUSE_MAX_FREE_QUESTIONS")
+    env_max = os.getenv("COOPER_MAX_FREE_QUESTIONS")
     if env_max and env_max.strip().isdigit():
         return max(1, int(env_max.strip()))
     return MAX_FREE_QUESTIONS
@@ -79,6 +79,29 @@ def get_user_quota_status(database, user_id: str) -> dict:
     }
 
 
+def ensure_question_quota_available(
+    database,
+    user_id: str,
+    message_text: str,
+) -> bool:
+    """Raises HTTP 429 if the user would exceed the free question limit."""
+    if not is_billable_user_question(message_text) or not is_limit_enabled():
+        return False
+
+    settings = database.get(UserSettings, user_id)
+    limit = get_max_questions()
+    used = max(0, int(getattr(settings, "questions_used", 0) or 0)) if settings else 0
+    if used >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"You have reached your Free Plan limit of {limit} questions "
+                f"({limit}/{limit} used)."
+            ),
+        )
+    return True
+
+
 def check_and_consume_question_quota(
     database,
     user_id: str,
@@ -89,10 +112,7 @@ def check_and_consume_question_quota(
     Returns True if a question credit was consumed, False if exempt/disabled.
     Raises HTTP 429 if the 3-question limit is reached.
     """
-    if not is_billable_user_question(message_text):
-        return False
-
-    if not is_limit_enabled():
+    if not ensure_question_quota_available(database, user_id, message_text):
         return False
 
     settings = database.get(UserSettings, user_id)
@@ -101,18 +121,7 @@ def check_and_consume_question_quota(
         database.add(settings)
         database.flush()
 
-    limit = get_max_questions()
     used = max(0, int(getattr(settings, "questions_used", 0) or 0))
-
-    if used >= limit:
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                f"You have reached your Free Plan limit of {limit} questions "
-                f"({limit}/{limit} used)."
-            ),
-        )
-
     settings.questions_used = used + 1
     database.commit()
     return True

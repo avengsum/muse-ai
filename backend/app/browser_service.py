@@ -24,6 +24,15 @@ BROWSERBASE_TERMINAL_STATUSES = frozenset(
         "TIMED_OUT",
     }
 )
+BROWSERBASE_SESSION_EXPIRED_STATUSES = frozenset(
+    {
+        "COMPLETED",
+        "FAILED",
+        "STOPPED",
+        "TIMED_OUT",
+        "ERROR",
+    }
+)
 BROWSERBASE_ACTIVE_STATUSES = frozenset(
     {
         "PENDING",
@@ -63,6 +72,7 @@ class BrowserbaseClient:
         self,
         api_key: str | None = None,
         base_url: str | None = None,
+        project_id: str | None = None,
         timeout: float = 30,
         transport: httpx.BaseTransport | None = None,
     ):
@@ -79,6 +89,16 @@ class BrowserbaseClient:
             or os.getenv("BROWSERBASE_BASE_URL")
             or BROWSERBASE_BASE_URL
         ).rstrip("/")
+        raw_project_id = (
+            project_id
+            or os.getenv("BROWSERBASE_PROJECT_ID")
+            or ""
+        ).strip().strip("'\"")
+        self.project_id = (
+            raw_project_id
+            if raw_project_id and not raw_project_id.lower().startswith("your_")
+            else None
+        )
         self.timeout = timeout
         self.transport = transport
 
@@ -87,6 +107,73 @@ class BrowserbaseClient:
                 "BROWSERBASE_API_KEY is missing",
                 status_code=503,
             )
+
+    def resolve_project_id(self) -> str | None:
+        if self.project_id:
+            return self.project_id
+        try:
+            data = self._request_any("GET", "/v1/projects")
+            if isinstance(data, list) and data and isinstance(data[0], dict):
+                self.project_id = str(data[0].get("id") or "") or None
+        except Exception:
+            pass
+        return self.project_id
+
+    def create_context(self, name: str | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        project_id = self.resolve_project_id()
+        if project_id:
+            payload["projectId"] = project_id
+        if name and name.strip():
+            payload["name"] = name.strip()[:80]
+        return self._request("POST", "/v1/contexts", json_body=payload)
+
+    def create_session(
+        self,
+        context_id: str | None = None,
+        *,
+        persist: bool = True,
+        keep_alive: bool = True,
+        timeout: int | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        project_id = self.resolve_project_id()
+        if project_id:
+            payload["projectId"] = project_id
+        if context_id:
+            payload["browserSettings"] = {
+                "context": {
+                    "id": self._identifier(context_id),
+                    "persist": bool(persist),
+                }
+            }
+        if keep_alive:
+            payload["keepAlive"] = True
+        if timeout is not None:
+            payload["timeout"] = int(timeout)
+
+        try:
+            return self._request("POST", "/v1/sessions", json_body=payload)
+        except BrowserbaseError as err:
+            # Free Browserbase plans do not support keepAlive; retry cleanly without it.
+            if keep_alive and err.status_code in {400, 402, 403}:
+                payload.pop("keepAlive", None)
+                return self._request("POST", "/v1/sessions", json_body=payload)
+            raise
+
+    def get_session(self, session_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/sessions/{self._identifier(session_id)}")
+
+    def release_session(self, session_id: str) -> dict[str, Any]:
+        payload: dict[str, Any] = {"status": "REQUEST_RELEASE"}
+        project_id = self.resolve_project_id()
+        if project_id:
+            payload["projectId"] = project_id
+        return self._request(
+            "POST",
+            f"/v1/sessions/{self._identifier(session_id)}",
+            json_body=payload,
+        )
 
     def create_run(
         self,
@@ -272,14 +359,14 @@ class BrowserbaseClient:
 
             time.sleep(poll_interval)
 
-    def _request(
+    def _request_any(
         self,
         method: str,
         path: str,
         *,
         json_body: Mapping[str, Any] | None = None,
         params: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
+    ) -> Any:
         try:
             with httpx.Client(
                 timeout=self.timeout,
@@ -323,6 +410,22 @@ class BrowserbaseClient:
                 details=data,
             )
 
+        return data
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Mapping[str, Any] | None = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        data = self._request_any(
+            method,
+            path,
+            json_body=json_body,
+            params=params,
+        )
         if not isinstance(data, dict):
             raise BrowserbaseError(
                 "Browserbase returned an invalid response",
@@ -435,6 +538,33 @@ def get_browser_live_urls(
         session_id,
         expires_in=expires_in,
     )
+
+
+def create_browser_context(name: str | None = None) -> dict[str, Any]:
+    return get_browserbase_client().create_context(name=name)
+
+
+def create_browser_session(
+    context_id: str | None = None,
+    *,
+    persist: bool = True,
+    keep_alive: bool = True,
+    timeout: int | None = None,
+) -> dict[str, Any]:
+    return get_browserbase_client().create_session(
+        context_id,
+        persist=persist,
+        keep_alive=keep_alive,
+        timeout=timeout,
+    )
+
+
+def get_browser_session(session_id: str) -> dict[str, Any]:
+    return get_browserbase_client().get_session(session_id)
+
+
+def release_browser_session(session_id: str) -> dict[str, Any]:
+    return get_browserbase_client().release_session(session_id)
 
 
 def get_browser_event(

@@ -1,6 +1,9 @@
+import { useEffect } from "react";
 import { StatusBar } from "expo-status-bar";
 import Constants from "expo-constants";
-import { ActivityIndicator, Platform, StyleSheet, View } from "react-native";
+import { Image } from "expo-image";
+import * as SplashScreen from "expo-splash-screen";
+import { Platform, StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 
@@ -12,6 +15,8 @@ import { Stack } from "expo-router";
 
 const isAndroidExpoGo =
   Platform.OS === "android" && Constants.appOwnership === "expo";
+
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 
 function getNotificationsModule() {
@@ -44,13 +49,23 @@ if (Notifications && typeof Notifications.setNotificationHandler === "function")
 function RootNavigator() {
   const { session, isLoading } = useAuth();
   const { colors, isDark, isThemeReady } = useAppTheme();
+  const isAppReady = !isLoading && isThemeReady;
 
-  if (isLoading || !isThemeReady) {
+  useEffect(() => {
+    if (isAppReady) {
+      SplashScreen.hideAsync().catch(() => {});
+    }
+  }, [isAppReady]);
+
+  if (!isAppReady) {
     return (
-      <View
-        style={[styles.loadingContainer, { backgroundColor: colors.background }]}
-      >
-        <ActivityIndicator size="large" color={colors.primary} />
+      <View style={styles.splashContainer}>
+        <StatusBar style="light" />
+        <Image
+          source={require("../../assets/cooper-splash.png")}
+          style={styles.splashImage}
+          contentFit="contain"
+        />
       </View>
     );
   }
@@ -71,6 +86,7 @@ function RootNavigator() {
         <Stack.Protected guard={Boolean(session)}>
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="tools" />
+          <Stack.Screen name="wrapped" />
         </Stack.Protected>
       </Stack>
     </>
@@ -98,10 +114,15 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 
-  loadingContainer: {
+  splashContainer: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#FFFFFF",
+    backgroundColor: "#0C2030",
+  },
+
+  splashImage: {
+    width: "100%",
+    height: "100%",
   },
 });

@@ -21,11 +21,21 @@ def normalize_database_url(value: str):
 DATABASE_URL = normalize_database_url(
     os.getenv(
         "DATABASE_URL",
-        "postgresql+psycopg://postgres:postgres@localhost:5432/muse_ai",
+        "postgresql+psycopg://postgres:postgres@localhost:5432/cooper_ai",
     )
 )
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+connect_args = (
+    {"prepare_threshold": None}
+    if DATABASE_URL.startswith("postgresql+psycopg")
+    else {}
+)
+
+engine = create_engine(
+    DATABASE_URL,
+    pool_pre_ping=True,
+    connect_args=connect_args,
+)
 
 SessionLocal = sessionmaker(
     bind=engine,

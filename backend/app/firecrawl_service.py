@@ -1,5 +1,6 @@
 import ipaddress
 import os
+import re
 import socket
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,15 @@ def is_safe_public_url(url: str) -> bool:
         return True
     except Exception:
         return False
+
+
+_CLOSING_UNTRUSTED_RE = re.compile(r"</untrusted_external_data>", re.IGNORECASE)
+
+
+def wrap_untrusted_external_data(content: str) -> str:
+    """Wraps external web/page content so embedded tags cannot break isolation."""
+    clean = _CLOSING_UNTRUSTED_RE.sub("", content or "")
+    return f"<untrusted_external_data>\n{clean}\n</untrusted_external_data>"
 
 
 def firecrawl_scrape_url(

@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, select
@@ -7,11 +7,48 @@ from sqlalchemy import delete, select
 from ..auth import CurrentUser, get_current_user
 from ..conversation_service import ensure_conversation_access
 from ..database import SessionLocal
-from ..inngest_service import queue_task_event
+from ..heartbeat_service import (
+    create_standing_instruction,
+    ensure_user_heartbeat_setup,
+    instruction_to_response,
+    run_heartbeat_for_user,
+    state_to_response,
+)
+from ..inngest_service import queue_task_event, send_heartbeat_user_event
 from ..message_artifacts import schedule_artifact
-from ..models import BrowserRun, Message, MessageArtifact, Notification, ScheduledTask, TaskMetadata, TaskRun, TaskSchedule, UserMemory, UserSettings
+from ..models import (
+    AgentRun,
+    BrowserRun,
+    HeartbeatState,
+    Message,
+    MessageArtifact,
+    Notification,
+    ProactiveFeedItem,
+    ScheduledTask,
+    StandingInstruction,
+    TaskMetadata,
+    TaskRun,
+    TaskSchedule,
+    UserMemory,
+    UserSettings,
+)
 from ..schedule_service import calculate_next_run_at
-from ..schemas import NotificationResponse, ScheduleConfirmationCreate, SettingsResponse, SettingsUpdate, TaskCreate, TaskResponse, TaskRunResponse, UserMemoryResponse
+from ..schemas import (
+    HeartbeatSettingsResponse,
+    HeartbeatSettingsUpdate,
+    NotificationResponse,
+    ProactiveFeedItemResponse,
+    ScheduleConfirmationCreate,
+    SettingsResponse,
+    SettingsUpdate,
+    StandingInstructionCreate,
+    StandingInstructionResponse,
+    StandingInstructionUpdate,
+    TaskCreate,
+    TaskResponse,
+    TaskRunResponse,
+    UserMemoryResponse,
+)
 from ..task_runtime import apply_task_schedule, create_task_run_record, make_task_response, make_task_run_response, parse_task_input, schedule_text_from_rule, task_schedule_rule
 from datetime import date
 from ..model_config import _create_client_for_provider, _get_model_name_for_provider
@@ -91,7 +128,7 @@ def confirm_schedule(
     delivery = str(confirmation.get("delivery") or "chat").strip().lower()
     values = parse_task_input(
         TaskCreate(
-            title=str(confirmation.get("title") or "Scheduled Muse AI task"),
+            title=str(confirmation.get("title") or "Scheduled Cooper AI task"),
             schedule=schedule_text,
             prompt=prompt,
             timezone=str(confirmation.get("timezone") or "UTC"),
@@ -338,6 +375,7 @@ def read_settings(current_user: CurrentUser = Depends(get_current_user)):
             agent_name=settings.agent_name,
             accent_color=settings.accent_color,
             notifications_enabled=settings.notifications_enabled,
+            avatar_id=getattr(settings, "avatar_id", None) or "orbit",
         )
 
 
@@ -348,6 +386,7 @@ def save_settings(
 ):
     agent_name = payload.agent_name.strip()
     accent_color = payload.accent_color.strip().upper()
+    avatar_id = (payload.avatar_id or "orbit").strip().lower()[:40] or "orbit"
 
     if not agent_name or len(agent_name) > 30:
         raise HTTPException(status_code=422, detail="Agent name must be 1 to 30 characters")
@@ -360,10 +399,14 @@ def save_settings(
     except ValueError as error:
         raise HTTPException(status_code=422, detail="Accent color must be a hex color") from error
 
+    if not all(ch.isalnum() or ch in "_-" for ch in avatar_id):
+        raise HTTPException(status_code=422, detail="Invalid avatar selection")
+
     with SessionLocal() as database:
         settings = get_user_settings(database, current_user.id)
         settings.agent_name = agent_name
         settings.accent_color = accent_color
+        settings.avatar_id = avatar_id
         settings.notifications_enabled = payload.notifications_enabled
         settings.updated_at = datetime.now(UTC)
         database.commit()
@@ -371,6 +414,7 @@ def save_settings(
             agent_name=settings.agent_name,
             accent_color=settings.accent_color,
             notifications_enabled=settings.notifications_enabled,
+            avatar_id=settings.avatar_id,
         )
 
 
@@ -432,6 +476,20 @@ def mark_notification_read(
         return notification
 
 
+@router.delete("/api/notifications/{notification_id}")
+def delete_notification(
+    notification_id: int,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        notification = database.get(Notification, notification_id)
+        if notification is None or notification.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Notification not found")
+        database.delete(notification)
+        database.commit()
+        return {"success": True}
+
+
 @router.delete("/api/notifications")
 def clear_notifications(current_user: CurrentUser = Depends(get_current_user)):
     with SessionLocal() as database:
@@ -476,7 +534,7 @@ FALLBACK_IDEAS = [
 _daily_ideas_cache: dict[str, list[dict]] = {}
 
 DAILY_IDEAS_PROMPT = """
-Generate 4 creative, high-value, actionable task ideas that a user can run today in Muse AI (an autonomous personal assistant with live web browsing, Python data/chart sandbox, Gmail/Calendar/Notion/GitHub workspace tools, and Swiggy food ordering).
+Generate 4 creative, high-value, actionable task ideas that a user can run today in Cooper AI (an autonomous personal assistant with live web browsing, Python data/chart sandbox, Gmail/Calendar/Notion/GitHub workspace tools, and Swiggy food ordering).
 
 Return ONLY valid JSON in this exact format:
 {
@@ -556,3 +614,209 @@ async def get_daily_ideas(
     finally:
         if client is not None:
             await client.close()
+
+
+@router.get("/api/standing-instructions", response_model=list[StandingInstructionResponse])
+def get_standing_instructions(current_user: CurrentUser = Depends(get_current_user)):
+    with SessionLocal() as database:
+        ensure_user_heartbeat_setup(database, current_user.id)
+        rows = database.scalars(
+            select(StandingInstruction)
+            .where(StandingInstruction.user_id == current_user.id)
+            .order_by(StandingInstruction.is_default.desc(), StandingInstruction.created_at.desc())
+        ).all()
+        return [instruction_to_response(r) for r in rows]
+
+
+@router.post("/api/standing-instructions", response_model=StandingInstructionResponse, status_code=201)
+def add_standing_instruction(
+    payload: StandingInstructionCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        try:
+            row = create_standing_instruction(
+                database,
+                current_user.id,
+                title=payload.title,
+                instruction=payload.instruction,
+                sources=payload.sources,
+                rule_config=payload.rule_config,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return instruction_to_response(row)
+
+
+@router.patch("/api/standing-instructions/{instruction_id}", response_model=StandingInstructionResponse)
+def patch_standing_instruction(
+    instruction_id: int,
+    payload: StandingInstructionUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        row = database.get(StandingInstruction, instruction_id)
+        if row is None or row.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Standing instruction not found")
+        if payload.title is not None:
+            row.title = payload.title.strip()[:140]
+        if payload.instruction is not None:
+            row.instruction = payload.instruction.strip()
+        if payload.sources is not None:
+            row.sources_json = json.dumps(payload.sources)
+        if payload.rule_config is not None:
+            row.rule_config_json = json.dumps(payload.rule_config)
+        if payload.is_active is not None:
+            row.is_active = bool(payload.is_active)
+        database.commit()
+        database.refresh(row)
+        return instruction_to_response(row)
+
+
+@router.delete("/api/standing-instructions/{instruction_id}")
+def remove_standing_instruction(
+    instruction_id: int,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        row = database.get(StandingInstruction, instruction_id)
+        if row is None or row.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Standing instruction not found")
+        if row.is_default:
+            raise HTTPException(status_code=400, detail="Default rules can be paused instead of deleted")
+        database.delete(row)
+        database.commit()
+        return {"success": True}
+
+
+@router.get("/api/heartbeat/settings", response_model=HeartbeatSettingsResponse)
+def get_heartbeat_settings(current_user: CurrentUser = Depends(get_current_user)):
+    with SessionLocal() as database:
+        state = ensure_user_heartbeat_setup(database, current_user.id)
+        return state_to_response(state)
+
+
+@router.put("/api/heartbeat/settings", response_model=HeartbeatSettingsResponse)
+def update_heartbeat_settings(
+    payload: HeartbeatSettingsUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        state = ensure_user_heartbeat_setup(database, current_user.id)
+        if payload.enabled is not None:
+            state.enabled = bool(payload.enabled)
+        if payload.interval_minutes is not None:
+            state.interval_minutes = max(15, min(1440, int(payload.interval_minutes)))
+        if payload.quiet_start_hour is not None:
+            state.quiet_start_hour = max(0, min(23, int(payload.quiet_start_hour)))
+        if payload.quiet_end_hour is not None:
+            state.quiet_end_hour = max(0, min(23, int(payload.quiet_end_hour)))
+        if payload.digest_hour is not None:
+            state.digest_hour = max(0, min(23, int(payload.digest_hour)))
+        if payload.timezone is not None and payload.timezone.strip():
+            state.timezone = payload.timezone.strip()[:60]
+        database.commit()
+        database.refresh(state)
+        return state_to_response(state)
+
+
+@router.post("/api/heartbeat/run-now")
+async def trigger_heartbeat_now(
+    inngest: bool = False,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    if inngest:
+        res = await send_heartbeat_user_event(current_user.id, force_firecrawl=True)
+        if res is not None:
+            return {"status": "queued_inngest"}
+    return await run_heartbeat_for_user(current_user.id, force_firecrawl=True)
+
+
+@router.get("/api/feed/activity")
+def get_feed_activity(current_user: CurrentUser = Depends(get_current_user)):
+    cutoff = datetime.now(UTC) - timedelta(minutes=15)
+    with SessionLocal() as database:
+        agent_runs = database.scalars(
+            select(AgentRun)
+            .where(
+                AgentRun.user_id == current_user.id,
+                AgentRun.status.in_(["queued", "running"]),
+                AgentRun.created_at >= cutoff,
+            )
+            .order_by(AgentRun.created_at.desc())
+            .limit(10)
+        ).all()
+        task_rows = database.execute(
+            select(TaskRun, ScheduledTask.title)
+            .join(ScheduledTask, TaskRun.task_id == ScheduledTask.id)
+            .where(
+                TaskRun.user_id == current_user.id,
+                TaskRun.status.in_(["pending", "running"]),
+                TaskRun.created_at >= cutoff,
+            )
+            .order_by(TaskRun.created_at.desc())
+            .limit(10)
+        ).all()
+        return {
+            "running": [
+                {
+                    "id": f"agent-{r.id}",
+                    "kind": "chat",
+                    "title": (r.prompt or "Working on your request").strip()[:90],
+                    "status": r.status,
+                    "conversation_id": r.conversation_id,
+                }
+                for r in agent_runs
+            ]
+            + [
+                {
+                    "id": f"task-{tr.id}",
+                    "kind": "task",
+                    "title": title,
+                    "status": tr.status,
+                    "task_id": tr.task_id,
+                }
+                for tr, title in task_rows
+            ]
+        }
+
+
+@router.get("/api/feed/proactive", response_model=list[ProactiveFeedItemResponse])
+def get_proactive_feed(current_user: CurrentUser = Depends(get_current_user)):
+    with SessionLocal() as database:
+        ensure_user_heartbeat_setup(database, current_user.id)
+        return database.scalars(
+            select(ProactiveFeedItem)
+            .where(ProactiveFeedItem.user_id == current_user.id)
+            .order_by(ProactiveFeedItem.created_at.desc(), ProactiveFeedItem.id.desc())
+            .limit(40)
+        ).all()
+
+
+@router.post("/api/feed/proactive/{item_id}/read", response_model=ProactiveFeedItemResponse)
+def mark_proactive_feed_read(
+    item_id: int,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        item = database.get(ProactiveFeedItem, item_id)
+        if item is None or item.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Feed item not found")
+        item.is_read = True
+        database.commit()
+        database.refresh(item)
+        return item
+
+
+@router.delete("/api/feed/proactive/{item_id}")
+def delete_proactive_feed_item(
+    item_id: int,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        item = database.get(ProactiveFeedItem, item_id)
+        if item is None or item.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Feed item not found")
+        database.delete(item)
+        database.commit()
+        return {"success": True}

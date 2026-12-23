@@ -9,6 +9,7 @@ class ToolDefinition:
     description: str
     icon: str
     color: str
+    requires_custom_auth: bool = False
 
 
 TOOLS = (
@@ -83,6 +84,72 @@ TOOLS = (
         "Review repositories, issues, and PRs",
         "logo-github",
         "#24292E",
+    ),
+    ToolDefinition(
+        "splitwise",
+        "splitwise",
+        "Splitwise",
+        "Split bills and track shared expenses",
+        "receipt-outline",
+        "#1CC29F",
+    ),
+    ToolDefinition(
+        "googletasks",
+        "googletasks",
+        "Google Tasks",
+        "Create and manage to-do lists and tasks",
+        "checkbox-outline",
+        "#4285F4",
+    ),
+    ToolDefinition(
+        "spotify",
+        "spotify",
+        "Spotify",
+        "Search music and manage playlists & playback",
+        "musical-notes-outline",
+        "#1DB954",
+        requires_custom_auth=True,
+    ),
+    ToolDefinition(
+        "linkedin",
+        "linkedin",
+        "LinkedIn",
+        "Manage profile posts and network updates",
+        "logo-linkedin",
+        "#0A66C2",
+    ),
+    ToolDefinition(
+        "reddit",
+        "reddit",
+        "Reddit",
+        "Browse posts, subreddits, and discussions",
+        "logo-reddit",
+        "#FF4500",
+    ),
+    ToolDefinition(
+        "twitter",
+        "twitter",
+        "X (Twitter)",
+        "Read posts, bookmarks, and publish updates",
+        "logo-twitter",
+        "#1D9BF0",
+        requires_custom_auth=True,
+    ),
+    ToolDefinition(
+        "discord",
+        "discord",
+        "Discord",
+        "Connect Discord servers, messages, and channels",
+        "logo-discord",
+        "#5865F2",
+    ),
+    ToolDefinition(
+        "telegram",
+        "telegram",
+        "Telegram",
+        "Send messages and manage chats via a bot",
+        "paper-plane-outline",
+        "#26A5E4",
     ),
 )
 

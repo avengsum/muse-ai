@@ -1,7 +1,0 @@
-{
-  "duration": 3,
-  "assertions": [
-    { "kind": "appearsBy", "selector": "#insight-copy", "bySec": 0.5 },
-    { "kind": "staysInFrame", "selector": "#insight-copy" }
-  ]
-}

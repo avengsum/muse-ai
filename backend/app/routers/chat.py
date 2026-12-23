@@ -4,10 +4,12 @@ from datetime import UTC, datetime
 from uuid import uuid4
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, select
 
 from ..agent_run_service import (
     agent_run_payload,
+    cancel_agent_run,
     create_agent_run_record,
     durable_chat_stream,
     owned_agent_run,
@@ -17,6 +19,7 @@ from ..browser_runtime import browser_response
 from ..callback_urls import validate_callback_url
 from ..conversation_service import ensure_conversation_access, update_conversation
 from ..database import SessionLocal
+from ..decision_service import evaluate_user_message
 from ..inngest_service import (
     inngest_is_configured,
     queue_agent_run_event,
@@ -31,6 +34,7 @@ from ..models import (
     FoodOrder,
     Message,
     MessageArtifact,
+    UserSettings,
 )
 from ..schemas import (
     AgentRunEventResponse,
@@ -41,15 +45,18 @@ from ..schemas import (
     ScheduleMessageUpdate,
 )
 from ..swiggy_runtime import swiggy_connection_token
-from ..quota_service import check_and_consume_question_quota
+from ..quota_service import (
+    check_and_consume_question_quota,
+    ensure_question_quota_available,
+)
 from ..swiggy_service import SwiggyAuthError, SwiggyError, SwiggyFoodClient, append_query, order_id
 
-logger = logging.getLogger("muse_ai")
+logger = logging.getLogger("cooper_ai")
 router = APIRouter()
 
 
 @router.post("/api/chat/stream")
-def chat_stream(payload: ChatRequest, current_user: CurrentUser = Depends(get_current_user)):
+async def chat_stream(payload: ChatRequest, current_user: CurrentUser = Depends(get_current_user)):
     message_text = payload.message.strip()
     callback_url = validate_callback_url(payload.callback_url)
 
@@ -59,24 +66,59 @@ def chat_stream(payload: ChatRequest, current_user: CurrentUser = Depends(get_cu
     conversation_id = payload.conversation_id or str(uuid4())
     if callback_url:
         callback_url = append_query(callback_url, conversation_id=conversation_id)
-    run_id = str(uuid4())
-    dispatch_mode = "inngest" if inngest_is_configured() else "direct"
 
     with SessionLocal() as database:
-        conversation = ensure_conversation_access(
+        ensure_conversation_access(
             database,
             conversation_id,
             current_user.id,
         )
-        conversation = update_conversation(
+        ensure_question_quota_available(database, current_user.id, message_text)
+        settings = database.get(UserSettings, current_user.id)
+        agent_name = (settings.agent_name if settings and settings.agent_name else "Cooper").strip()
+
+    decision = await evaluate_user_message(message_text, agent_name=agent_name)
+    if decision.action == "prompt_injection":
+        raise HTTPException(status_code=400, detail=decision.reason)
+
+    if decision.action == "simple_chat":
+        with SessionLocal() as database:
+            update_conversation(database, conversation_id, current_user.id, message_text)
+            database.add(Message(conversation_id=conversation_id, sender="user", text=message_text))
+            reply_msg = Message(conversation_id=conversation_id, sender="agent", text=decision.reply)
+            database.add(reply_msg)
+            database.flush()
+            assistant_msg_id = reply_msg.id
+            database.commit()
+
+        async def simple_stream():
+            yield json.dumps({"type": "delta", "text": decision.reply}) + "\n"
+            yield json.dumps(
+                {
+                    "type": "done",
+                    "conversation_id": conversation_id,
+                    "message_id": assistant_msg_id,
+                    "output": decision.reply,
+                }
+            ) + "\n"
+
+        return StreamingResponse(
+            simple_stream(),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
+
+    run_id = str(uuid4())
+    dispatch_mode = "inngest" if inngest_is_configured() else "direct"
+
+    with SessionLocal() as database:
+        update_conversation(
             database,
             conversation_id,
             current_user.id,
             message_text,
         )
-        
         check_and_consume_question_quota(database, current_user.id, message_text)
-        
         database.add(
             Message(
                 conversation_id=conversation_id,
@@ -119,6 +161,13 @@ def chat_stream(payload: ChatRequest, current_user: CurrentUser = Depends(get_cu
 def get_agent_run(run_id: str, current_user: CurrentUser = Depends(get_current_user)):
     with SessionLocal() as database:
         return agent_run_payload(owned_agent_run(database, run_id, current_user.id))
+
+
+@router.post("/api/agent/runs/{run_id}/cancel", response_model=AgentRunResponse)
+def cancel_agent_run_route(run_id: str, current_user: CurrentUser = Depends(get_current_user)):
+    with SessionLocal() as database:
+        run = owned_agent_run(database, run_id, current_user.id)
+        return agent_run_payload(cancel_agent_run(database, run))
 
 
 @router.get("/api/agent/runs/{run_id}/events", response_model=list[AgentRunEventResponse])
@@ -358,6 +407,12 @@ def get_messages(conversation_id: str, current_user: CurrentUser = Depends(get_c
                     artifact_by_message[message.id].status
                     if message.id in artifact_by_message
                     and artifact_by_message[message.id].kind == "tool_approval_request"
+                    else None
+                ),
+                wrapped_card=(
+                    artifact_data(database, message.id)
+                    if message.id in artifact_by_message
+                    and artifact_by_message[message.id].kind == "wrapped_report"
                     else None
                 ),
                 activity=activity_by_run.get(run_by_message.get(message.id, ""), [])[-8:],

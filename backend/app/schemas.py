@@ -32,7 +32,14 @@ class AgentRunEventResponse(BaseModel):
 class BrowserRunResponse(BaseModel):
     id: str
     status: str
+    session_id: Optional[str] = None
     preview_url: Optional[str] = None
+    live_view_url: Optional[str] = None
+    last_known_url: Optional[str] = None
+    pause_reason: Optional[str] = None
+    task_id: Optional[int] = None
+    task_title: Optional[str] = None
+    continuation_run_id: Optional[str] = None
     result: Optional[str] = None
     error: Optional[str] = None
     created_at: datetime
@@ -58,6 +65,7 @@ class MessageResponse(BaseModel):
     activity: list[str] = []
     scratchpad: Optional[dict[str, Any]] = None
     active_specialist: Optional[str] = None
+    wrapped_card: Optional[dict[str, Any]] = None
     
 
 class ConversationResponse(BaseModel):
@@ -109,6 +117,7 @@ class SettingsUpdate(BaseModel):
     agent_name: str
     accent_color: str
     notifications_enabled: bool
+    avatar_id: str = "orbit"
 
 
 class SettingsResponse(SettingsUpdate):
@@ -170,7 +179,7 @@ class BrowserRunCreate(BaseModel):
 
 
 class BrowserRunResume(BaseModel):
-    message: str = "Continue now that the requested input is complete."
+    message: Optional[str] = "Continue now that the requested input is complete."
 
 
 class SwiggyOAuthStartResponse(BaseModel):
@@ -181,3 +190,107 @@ class SwiggyOAuthStartResponse(BaseModel):
 class PushTokenCreate(BaseModel):
     token: str
     platform: str = "unknown"
+
+
+class StandingInstructionCreate(BaseModel):
+    title: str
+    instruction: str
+    sources: list[str] = ["gmail"]
+    rule_config: dict[str, Any] = {}
+
+
+class StandingInstructionUpdate(BaseModel):
+    title: Optional[str] = None
+    instruction: Optional[str] = None
+    sources: Optional[list[str]] = None
+    rule_config: Optional[dict[str, Any]] = None
+    is_active: Optional[bool] = None
+
+
+class StandingInstructionResponse(BaseModel):
+    id: int
+    title: str
+    instruction: str
+    sources: list[str]
+    rule_config: dict[str, Any]
+    is_default: bool
+    is_active: bool
+    created_at: datetime
+
+
+class HeartbeatSettingsUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    interval_minutes: Optional[int] = None
+    quiet_start_hour: Optional[int] = None
+    quiet_end_hour: Optional[int] = None
+    digest_hour: Optional[int] = None
+    timezone: Optional[str] = None
+
+
+class HeartbeatSettingsResponse(BaseModel):
+    enabled: bool
+    interval_minutes: int
+    quiet_start_hour: int
+    quiet_end_hour: int
+    digest_hour: int
+    timezone: str
+
+
+class ProactiveFeedItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    item_type: str
+    priority: str
+    title: str
+    body: str
+    source: str
+    conversation_id: Optional[str] = None
+    message_id: Optional[int] = None
+    is_read: bool
+    created_at: datetime
+
+
+class WrappedGenerateRequest(BaseModel):
+    period: str = "recent"
+    timezone: str = "Asia/Kolkata"
+    force: bool = False
+
+
+class WrappedCardViz(BaseModel):
+    type: str = "bars"
+    labels: list[str] = []
+    values: list[float] = []
+    highlight_index: Optional[int] = None
+    unit: str = ""
+
+
+class WrappedCardResponse(BaseModel):
+    id: str
+    card_type: str
+    kicker: str
+    headline: str
+    subtext: str
+    hero_stat: str
+    hero_stat_label: str
+    sensitive_amounts: list[str] = []
+    masked_hero_stat: str
+    masked_headline: str
+    masked_subtext: str
+    theme: str = "midnight_ember"
+    viz: Optional[WrappedCardViz] = None
+
+
+class WrappedReportResponse(BaseModel):
+    id: Optional[str] = None
+    period_key: str
+    period_label: str
+    status: str
+    gmail_connected: bool = False
+    sources_used: list[str] = []
+    computed_in: str = "local"
+    persona_title: Optional[str] = None
+    persona_subtitle: Optional[str] = None
+    cards: list[WrappedCardResponse] = []
+    error: Optional[str] = None
+    created_at: Optional[datetime] = None

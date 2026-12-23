@@ -334,7 +334,7 @@ export function AuthProvider({ children }) {
     setSession(null);
 
     try {
-      await AsyncStorage.removeItem("muse_active_conversation_id");
+      await AsyncStorage.removeItem("cooper_active_conversation_id");
     } catch {
       // Ignore storage error
     }

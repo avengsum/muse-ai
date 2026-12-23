@@ -6,7 +6,7 @@ from sqlalchemy import select
 from .models import Notification, PushToken, UserSettings
 
 
-logger = logging.getLogger("muse_ai")
+logger = logging.getLogger("cooper_ai")
 
 
 def send_expo_push(tokens: list[str], title: str, body: str, data: dict):

@@ -1,8 +1,0 @@
-{
-  "duration": 5,
-  "assertions": [
-    { "kind": "appearsBy", "selector": "#payoff-copy", "bySec": 0.6 },
-    { "kind": "staysInFrame", "selector": "#payoff-copy" },
-    { "kind": "keepsMoving", "withinSelector": "#root", "maxStaticSec": 2.5 }
-  ]
-}

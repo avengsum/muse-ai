@@ -1,7 +1,10 @@
 import asyncio
 import json
+import re
 import time
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from threading import Event
 from typing import Any
 
 from fastapi import HTTPException
@@ -9,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
 
 from .ai_service import stream_reply
-from .browser_runtime import run_browser_for_agent
+from .browser_runtime import browser_response, run_browser_for_agent
 from .browser_service import browserbase_is_configured
 from .conversation_service import compact_conversation_if_needed, prepare_chat_context
 from .database import SessionLocal
@@ -30,6 +33,7 @@ from .swiggy_runtime import swiggy_connection_token
 
 memory_tasks: set[asyncio.Task] = set()
 agent_tasks: dict[str, asyncio.Task] = {}
+cancel_events: dict[str, Event] = {}
 
 
 def schedule_memory_extraction(user_id: str, messages: list[dict[str, str]]):
@@ -110,6 +114,25 @@ def agent_run_payload(run: AgentRun):
     )
 
 
+def _run_is_cancelled_in_db(run_id: str) -> bool:
+    with SessionLocal() as database:
+        return database.scalar(select(AgentRun.status).where(AgentRun.id == run_id)) == "cancelled"
+
+
+def cancel_agent_run(database, run: AgentRun) -> AgentRun:
+    if run.status in {"completed", "failed", "cancelled"}:
+        return run
+    run.status = "cancelled"
+    run.error = "Stopped by user."
+    run.finished_at = datetime.now(UTC)
+    database.commit()
+    if ev := cancel_events.get(run.id):
+        ev.set()
+    append_agent_run_event(database, run.id, "cancelled", {"message": "Stopped by user."})
+    database.refresh(run)
+    return run
+
+
 async def execute_agent_run(run_id: str):
     with SessionLocal() as database:
         run = database.scalar(select(AgentRun).where(AgentRun.id == run_id).with_for_update())
@@ -162,12 +185,42 @@ async def execute_agent_run(run_id: str):
             history.append({"role": "user", "content": run_prompt})
 
         with SessionLocal() as database:
-            memory_context = get_user_memory_context(database, user_id)
+            memory_query = run_prompt or (history[-1].get("content") if history else "")
+            memory_context = get_user_memory_context(database, user_id, query=memory_query)
             swiggy_access_token = swiggy_connection_token(database, user_id)
+            active_browser_run_id = None
+            if run_prompt.startswith("[System: User completed browser takeover"):
+                match = re.search(r"browser run ([A-Za-z0-9_-]+)", run_prompt)
+                query = select(BrowserRun).where(
+                    BrowserRun.conversation_id == conversation_id,
+                    BrowserRun.user_id == user_id,
+                    BrowserRun.status == "resuming",
+                )
+                if match:
+                    query = query.where(BrowserRun.id == match.group(1))
+                resuming_browser = database.scalar(
+                    query.order_by(BrowserRun.updated_at.desc()).limit(1)
+                )
+                if resuming_browser is not None:
+                    active_browser_run_id = resuming_browser.id
+                    resuming_browser.status = "running"
+                    resuming_browser.updated_at = datetime.now(UTC)
+                    database.commit()
 
         browser_handler = lambda task, emit, cancel: run_browser_for_agent(
             user_id, conversation_id, task, emit, cancel
         )
+
+        cancel_event = cancel_events.setdefault(run_id, Event())
+        if cancel_event.is_set() or _run_is_cancelled_in_db(run_id):
+            return {"status": "cancelled"}
+
+        async def _watch_cancel():
+            while not cancel_event.is_set():
+                await asyncio.sleep(0.5)
+                if await asyncio.to_thread(_run_is_cancelled_in_db, run_id):
+                    cancel_event.set()
+                    return
 
         text_parts: list[str] = []
         pending_deltas: list[str] = []
@@ -186,39 +239,58 @@ async def execute_agent_run(run_id: str):
                 append_agent_run_event(database, run_id, "delta", {"text": text})
             last_delta_flush = time.monotonic()
 
-        async for item in stream_reply(
-            history,
-            composio_session_id,
-            timezone,
-            callback_url,
-            browser_handler,
-            swiggy_access_token,
-            callback_url,
-            active_agent,
-            memory_context,
-            agent_name,
-        ):
-            if isinstance(item, str):
-                text_parts.append(item)
-                pending_deltas.append(item)
-                if len("".join(pending_deltas)) >= 256 or time.monotonic() - last_delta_flush >= 0.25:
-                    flush_deltas()
-                continue
+        watch_task = asyncio.create_task(_watch_cancel())
+        try:
+            async for item in stream_reply(
+                history,
+                composio_session_id,
+                timezone,
+                callback_url,
+                browser_handler,
+                swiggy_access_token,
+                callback_url,
+                active_agent,
+                memory_context,
+                agent_name,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                active_browser_run_id=active_browser_run_id,
+                cancel_event=cancel_event,
+            ):
+                if isinstance(item, str):
+                    text_parts.append(item)
+                    pending_deltas.append(item)
+                    if len("".join(pending_deltas)) >= 256 or time.monotonic() - last_delta_flush >= 0.25:
+                        flush_deltas()
+                    continue
 
-            flush_deltas()
-            event_type = item.get("type") if isinstance(item, dict) else None
-            if event_type == "agent_switched" and item.get("agent"):
-                resulting_agent = str(item["agent"])
-            elif event_type == "agent_final":
-                final_output = item.get("output") or ""
-                if item.get("active_agent"):
-                    resulting_agent = str(item["active_agent"])
-            elif event_type != "heartbeat" and item.get("action"):
-                action_event = item
-                if item.get("_active_agent"):
-                    resulting_agent = str(item["_active_agent"])
-            with SessionLocal() as database:
-                append_agent_run_event(database, run_id, event_type or "event", item)
+                flush_deltas()
+                event_type = item.get("type") if isinstance(item, dict) else None
+                if event_type == "browser" and isinstance(item.get("browser"), dict):
+                    active_browser_run_id = item["browser"].get("id") or active_browser_run_id
+                elif event_type == "agent_switched" and item.get("agent"):
+                    resulting_agent = str(item["agent"])
+                elif event_type == "agent_final":
+                    final_output = item.get("output") or ""
+                    if item.get("active_agent"):
+                        resulting_agent = str(item["active_agent"])
+                    if item.get("active_browser_run_id"):
+                        active_browser_run_id = str(item["active_browser_run_id"])
+                elif event_type != "heartbeat" and item.get("action"):
+                    action_event = item
+                    if item.get("_active_agent"):
+                        resulting_agent = str(item["_active_agent"])
+                    if item.get("_active_browser_run_id"):
+                        active_browser_run_id = str(item["_active_browser_run_id"])
+                with SessionLocal() as database:
+                    append_agent_run_event(database, run_id, event_type or "event", item)
+        finally:
+            watch_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await watch_task
+
+        if _run_is_cancelled_in_db(run_id):
+            return {"status": "cancelled"}
 
         flush_deltas()
         streamed_text = "".join(text_parts).strip()
@@ -270,6 +342,13 @@ async def execute_agent_run(run_id: str):
                 run.status = "completed"
                 run.result_message_id = message_id
                 run.finished_at = datetime.now(UTC)
+
+            final_browser_payload = None
+            if active_browser_run_id:
+                final_br = database.get(BrowserRun, active_browser_run_id)
+                if final_br:
+                    final_browser_payload = browser_response(final_br).model_dump(mode="json")
+
             database.commit()
             append_agent_run_event(
                 database,
@@ -281,6 +360,7 @@ async def execute_agent_run(run_id: str):
                     "output": reply_text,
                     "action": action_event,
                     "active_agent": resulting_agent,
+                    "browser": final_browser_payload,
                 },
             )
         schedule_memory_extraction(
@@ -306,12 +386,33 @@ async def execute_agent_run(run_id: str):
                     {"message": public_message, "error_id": error_id},
                 )
         return {"status": "failed", "error_id": error_id}
+    finally:
+        cancel_events.pop(run_id, None)
+
+_fallback_tasks: set[asyncio.Task] = set()
+
 
 def start_background_agent_run(run_id: str):
     if run_id not in agent_tasks:
         task = asyncio.create_task(execute_agent_run(run_id))
         agent_tasks[run_id] = task
         task.add_done_callback(lambda _done: agent_tasks.pop(run_id, None))
+
+
+async def _inngest_fallback_wait(run_id: str, delay_seconds: float):
+    await asyncio.sleep(delay_seconds)
+    if run_id in agent_tasks:
+        return
+    with SessionLocal() as database:
+        run = database.get(AgentRun, run_id)
+        if run and run.status == "queued":
+            start_background_agent_run(run_id)
+
+
+def schedule_inngest_fallback(run_id: str, delay_seconds: float = 1.5):
+    task = asyncio.create_task(_inngest_fallback_wait(run_id, delay_seconds))
+    _fallback_tasks.add(task)
+    task.add_done_callback(_fallback_tasks.discard)
 
 
 def durable_chat_stream(*, run_id: str, conversation_id: str, user_id: str):

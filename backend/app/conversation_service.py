@@ -2,13 +2,13 @@ import asyncio
 import logging
 import os
 from datetime import UTC, datetime
-from .tool_registry import TOOLS
 from fastapi import HTTPException
 from sqlalchemy import select
 
 from .composio_service import (
     composio_is_configured,
     create_composio_session,
+    get_session_version_tag,
     restore_composio_session,
 )
 from .database import SessionLocal
@@ -22,7 +22,7 @@ from .models import (
     UserSettings,
 )
 
-logger = logging.getLogger("muse_ai")
+logger = logging.getLogger("cooper_ai")
 
 COMPACTION_TRIGGER_TOKENS = int(os.getenv("COMPACTION_TRIGGER_TOKENS", "60000"))
 RECENT_VERBATIM_TOKENS = int(os.getenv("RECENT_VERBATIM_TOKENS", "16000"))
@@ -32,7 +32,7 @@ MAX_SUMMARY_TOKENS = int(os.getenv("MAX_SUMMARY_TOKENS", "1200"))
 _active_compactions: set[str] = set()
 
 COMPACTION_SYSTEM_PROMPT = f"""
-You are the Context Compaction Engine for Muse AI.
+You are the Context Compaction Engine for Cooper AI.
 Update the running conversation summary by merging the EXISTING SUMMARY with the NEWLY EVICTED TURNS.
 
 You MUST structure the output using these exact 4 concise sections:
@@ -90,7 +90,7 @@ def get_agent_session(database, user_id: str):
     if not composio_is_configured():
         return None
 
-    version_prefix = f"v{len(TOOLS)}:"
+    version_prefix = f"{get_session_version_tag()}:"
     profile = database.get(AgentProfile, user_id)
 
     if profile and profile.composio_session_id:

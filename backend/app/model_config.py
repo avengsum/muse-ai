@@ -11,7 +11,9 @@ load_dotenv(override=True)
 
 DEFAULT_LLM_PROVIDER = "gemini"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_DECISION_MODEL = "gemini-decision-2"
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+DEFAULT_GEMINI_DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 DEFAULT_DEEPSEEK_MODEL = "deepseek-flash"
 DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
@@ -68,6 +70,23 @@ def create_llm_client() -> AsyncOpenAI:
 
 def get_gemini_model_name(memory: bool = False) -> str:
     return _get_model_name_for_provider("gemini", memory)
+
+
+def get_gemini_decision_model_name() -> str:
+    env_model = (os.getenv("GEMINI_DECISION_MODEL") or "").strip()
+    return env_model or DEFAULT_GEMINI_DECISION_MODEL
+
+
+def get_gemini_api_key() -> str:
+    return (os.getenv("GEMINI_API_KEY") or "").strip()
+
+
+def get_gemini_decisions_url() -> str:
+    return (os.getenv("GEMINI_DECISIONS_URL") or DEFAULT_GEMINI_DECISIONS_URL).strip()
+
+
+def gemini_is_configured() -> bool:
+    return bool(get_gemini_api_key())
 
 
 def create_gemini_client() -> AsyncOpenAI:

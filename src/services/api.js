@@ -270,6 +270,12 @@ export async function sendChatMessageStream(
       }
     }
 
+    if (parsedEvent.type === "wrapped_report") {
+      if (handlers.onWrappedReport) {
+        handlers.onWrappedReport(parsedEvent);
+      }
+    }
+
     if (parsedEvent.type === "done" || parsedEvent.type === "final") {
       completedEvent = parsedEvent;
       if (handlers.onDone) {
@@ -358,6 +364,16 @@ export async function getAgentRun(runId) {
   );
 }
 
+export async function cancelAgentRun(runId) {
+  return requestJson(
+    "/api/agent/runs/" + getPathId(runId) + "/cancel",
+    {
+      method: "POST",
+    },
+    "Could not stop agent run"
+  );
+}
+
 export async function getAgentRunEvents(runId) {
   return requestJson(
     "/api/agent/runs/" + getPathId(runId) + "/events",
@@ -388,15 +404,43 @@ export async function deleteConversation(conversationId) {
 
 export async function getBrowserRun(runId) {
   return requestJson(
-    "/api/browser/runs/" + getPathId(runId),
+    "/api/browser/" + getPathId(runId) + "/status",
     undefined,
     "Could not load browser run"
   );
 }
 
+export async function getPendingBrowserRuns() {
+  return requestJson(
+    "/api/browser/pending",
+    undefined,
+    "Could not load pending browser actions"
+  );
+}
+
+export async function pauseBrowserRun(runId) {
+  return requestJson(
+    "/api/browser/" + getPathId(runId) + "/pause",
+    {
+      method: "POST",
+    },
+    "Could not pause browser run"
+  );
+}
+
+export async function openBrowserRun(runId) {
+  return requestJson(
+    "/api/browser/" + getPathId(runId) + "/open",
+    {
+      method: "POST",
+    },
+    "Could not open browser run"
+  );
+}
+
 export async function resumeBrowserRun(runId, message) {
   return requestJson(
-    "/api/browser/runs/" + getPathId(runId) + "/resume",
+    "/api/browser/" + getPathId(runId) + "/resume",
     {
       method: "POST",
       headers: {
@@ -669,6 +713,14 @@ export async function clearNotifications() {
   );
 }
 
+export async function deleteNotification(notificationId) {
+  return requestJson(
+    "/api/notifications/" + getPathId(notificationId),
+    { method: "DELETE" },
+    "Could not delete notification"
+  );
+}
+
 export async function renameConversation(conversationId, title) {
   return requestJson(
     "/api/conversations/" + getPathId(conversationId),
@@ -713,4 +765,183 @@ export async function getDailyIdeas(force = false) {
     undefined,
     "Could not load daily ideas"
   );
+}
+
+export async function getStandingInstructions() {
+  return requestJson(
+    "/api/standing-instructions",
+    undefined,
+    "Could not load standing instructions"
+  );
+}
+
+export async function createStandingInstruction(payload) {
+  return requestJson(
+    "/api/standing-instructions",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    "Could not create standing instruction"
+  );
+}
+
+export async function updateStandingInstruction(id, payload) {
+  return requestJson(
+    "/api/standing-instructions/" + getPathId(id),
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    "Could not update standing instruction"
+  );
+}
+
+export async function deleteStandingInstruction(id) {
+  return requestJson(
+    "/api/standing-instructions/" + getPathId(id),
+    { method: "DELETE" },
+    "Could not delete standing instruction"
+  );
+}
+
+export async function getHeartbeatSettings() {
+  return requestJson(
+    "/api/heartbeat/settings",
+    undefined,
+    "Could not load heartbeat settings"
+  );
+}
+
+export async function updateHeartbeatSettings(payload) {
+  return requestJson(
+    "/api/heartbeat/settings",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    "Could not save heartbeat settings"
+  );
+}
+
+export async function runHeartbeatNow() {
+  return requestJson(
+    "/api/heartbeat/run-now",
+    { method: "POST" },
+    "Could not run heartbeat check"
+  );
+}
+
+export async function getProactiveFeed() {
+  return requestJson(
+    "/api/feed/proactive",
+    undefined,
+    "Could not load proactive updates"
+  );
+}
+
+export async function getFeedActivity() {
+  return requestJson(
+    "/api/feed/activity",
+    undefined,
+    "Could not load active jobs"
+  );
+}
+
+export async function markProactiveFeedRead(id) {
+  return requestJson(
+    "/api/feed/proactive/" + getPathId(id) + "/read",
+    { method: "POST" },
+    "Could not mark feed item read"
+  );
+}
+
+export async function deleteProactiveFeedItem(id) {
+  return requestJson(
+    "/api/feed/proactive/" + getPathId(id),
+    { method: "DELETE" },
+    "Could not delete feed item"
+  );
+}
+
+export async function getLatestWrapped() {
+  return requestJson(
+    "/api/wrapped/latest",
+    undefined,
+    "Could not load Spend & Habit Recap"
+  );
+}
+
+export async function getWrappedReports() {
+  return requestJson(
+    "/api/wrapped/reports",
+    undefined,
+    "Could not load Recap history"
+  );
+}
+
+export async function generateWrapped(options = {}) {
+  return requestJson(
+    "/api/wrapped/generate",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        period: options.period || "recent",
+        timezone:
+          options.timezone ||
+          Intl.DateTimeFormat().resolvedOptions().timeZone ||
+          "Asia/Kolkata",
+        force: Boolean(options.force),
+      }),
+    },
+    "Could not build Spend & Habit Recap"
+  );
+}
+
+export async function getWrappedCardImageSpec(
+  reportId,
+  cardIndex,
+  { format = "story", blur = false } = {}
+) {
+  const path =
+    "/api/wrapped/reports/" +
+    getPathId(reportId) +
+    "/cards/" +
+    getPathId(cardIndex) +
+    "/image?format=" +
+    encodeURIComponent(format) +
+    "&blur=" +
+    String(Boolean(blur));
+
+  const headers = {};
+  if (supabase) {
+    const { data } = await supabase.auth.getSession();
+    const accessToken =
+      data && data.session ? data.session.access_token : null;
+    if (accessToken) {
+      headers.Authorization = "Bearer " + accessToken;
+    }
+  }
+  return { url: API_BASE_URL + path, path, headers };
+}
+
+export async function fetchWrappedCardBlob(
+  reportId,
+  cardIndex,
+  { format = "story", blur = false } = {}
+) {
+  const { path } = await getWrappedCardImageSpec(reportId, cardIndex, {
+    format,
+    blur,
+  });
+  const response = await apiFetch(path);
+  if (!response.ok) {
+    const data = await readResponseData(response);
+    throw new Error(getErrorMessage(data, "Could not render Recap image"));
+  }
+  return response.blob();
 }

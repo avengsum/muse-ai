@@ -2,15 +2,18 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import * as Linking from "expo-linking";
 import { router, useFocusEffect } from "expo-router";
 
 import { useAuth } from "../../context/AuthContext";
@@ -23,6 +26,8 @@ import {
 } from "../../services/api";
 import AppearanceModal from "../../components/AppearanceModal";
 
+const SUPPORT_EMAIL = "sy710481@gmail.com";
+
 const settings = [
   {
     id: "tools",
@@ -34,7 +39,7 @@ const settings = [
     id: "billing",
     icon: "card-outline",
     title: "Plans and billing",
-    subtitle: "Manage your subscription",
+    subtitle: "Free plan • Manage your subscription",
   },
   {
     id: "notifications",
@@ -94,7 +99,12 @@ function normalizeQuotaStatus(value) {
 
 export default function SettingsScreen() {
   const { signOut } = useAuth();
-  const { agentName = "Cooper", setConversationId } = useConversation();
+  const {
+    agentName = "Cooper",
+    notificationsEnabled = true,
+    setConversationId,
+    updateSettings,
+  } = useConversation();
   const {
     colors,
     resolvedTheme,
@@ -107,7 +117,10 @@ export default function SettingsScreen() {
   const [deletingId, setDeletingId] = useState(null);
   const [memoryError, setMemoryError] = useState("");
   const [appearanceVisible, setAppearanceVisible] = useState(false);
+  const [infoModal, setInfoModal] = useState(null);
+  const [copiedEmail, setCopiedEmail] = useState(false);
   const [quotaStatus, setQuotaStatus] = useState(null);
+  const [savingNotifications, setSavingNotifications] = useState(false);
 
   const appearanceSubtitle =
     themePreference === "system"
@@ -214,6 +227,87 @@ export default function SettingsScreen() {
     }
   }
 
+  function showNotice(title, message) {
+    if (Platform.OS === "web") {
+      window.alert(`${title}\n\n${message}`);
+      return;
+    }
+    Alert.alert(title, message);
+  }
+
+  async function handleToggleNotifications(nextValue) {
+    if (savingNotifications) {
+      return;
+    }
+    setSavingNotifications(true);
+    try {
+      await updateSettings({ notifications_enabled: nextValue });
+    } catch (error) {
+      showNotice(
+        "Could not update notifications",
+        error?.message || "Please try again."
+      );
+    } finally {
+      setSavingNotifications(false);
+    }
+  }
+
+  async function handleHelpPress() {
+    const subject = encodeURIComponent("Cooper AI Support & Feedback");
+    const mailUrl = `mailto:${SUPPORT_EMAIL}?subject=${subject}`;
+    const gmailWebUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(SUPPORT_EMAIL)}&su=${subject}`;
+
+    if (Platform.OS === "web") {
+      const isAndroidBrowser =
+        typeof navigator !== "undefined" && /android/i.test(navigator.userAgent || "");
+      if (isAndroidBrowser) {
+        try {
+          await Linking.openURL(mailUrl);
+          return;
+        } catch {
+          // Fall through to Gmail web compose
+        }
+      }
+      if (typeof window !== "undefined") {
+        window.open(gmailWebUrl, "_blank", "noopener,noreferrer");
+        return;
+      }
+      await Linking.openURL(gmailWebUrl);
+      return;
+    }
+
+    if (Platform.OS === "ios") {
+      try {
+        await Linking.openURL(`googlegmail://co?to=${encodeURIComponent(SUPPORT_EMAIL)}&subject=${subject}`);
+        return;
+      } catch {
+        // Fall back to default mail client
+      }
+    }
+
+    try {
+      await Linking.openURL(mailUrl);
+    } catch {
+      try {
+        await Linking.openURL(gmailWebUrl);
+      } catch {
+        showNotice("Help and feedback", `Email support at ${SUPPORT_EMAIL}.`);
+      }
+    }
+  }
+
+  async function handleCopyEmail() {
+    try {
+      if (Platform.OS === "web" && navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(SUPPORT_EMAIL);
+        setCopiedEmail(true);
+        setTimeout(() => setCopiedEmail(false), 2000);
+      }
+    } catch {
+      // Ignore clipboard failures
+    }
+  }
+
   async function handleSignOut() {
     try {
       setConversationId(null);
@@ -301,12 +395,25 @@ export default function SettingsScreen() {
                 return;
               }
 
+              if (item.id === "billing") {
+                setInfoModal("billing");
+                return;
+              }
+
+              if (item.id === "notifications") {
+                handleToggleNotifications(!notificationsEnabled);
+                return;
+              }
+
               if (item.id === "appearance") {
                 setAppearanceVisible(true);
                 return;
               }
 
-              console.log(item.title);
+              if (item.id === "help") {
+                setCopiedEmail(false);
+                setInfoModal("help");
+              }
             }}
           >
             <View
@@ -321,11 +428,27 @@ export default function SettingsScreen() {
             <View style={styles.settingText}>
               <Text style={[styles.settingTitle, { color: colors.text }]}>{item.title}</Text>
               <Text style={[styles.settingSubtitle, { color: colors.textMuted }]}>
-                {item.id === "appearance" ? appearanceSubtitle : item.subtitle}
+                {item.id === "appearance"
+                  ? appearanceSubtitle
+                  : item.id === "notifications"
+                    ? notificationsEnabled
+                      ? "Enabled • Alerts and reminders on"
+                      : "Disabled • Alerts and reminders off"
+                    : item.subtitle}
               </Text>
             </View>
 
-            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+            {item.id === "notifications" ? (
+              <Switch
+                value={Boolean(notificationsEnabled)}
+                onValueChange={handleToggleNotifications}
+                disabled={savingNotifications}
+                trackColor={{ false: colors.border, true: "#93C5FD" }}
+                thumbColor={notificationsEnabled ? colors.primary : colors.surfaceSecondary}
+              />
+            ) : (
+              <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+            )}
           </Pressable>
         ))}
       </View>
@@ -469,6 +592,113 @@ export default function SettingsScreen() {
         visible={appearanceVisible}
         onClose={() => setAppearanceVisible(false)}
       />
+
+      <Modal
+        visible={Boolean(infoModal)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setInfoModal(null)}
+        statusBarTranslucent
+      >
+        <View style={[styles.modalOverlay, { backgroundColor: colors.overlay }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setInfoModal(null)} />
+          <View
+            style={[
+              styles.modalSheet,
+              { backgroundColor: colors.elevated, borderColor: colors.border },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>
+                {infoModal === "billing" ? "Plans and billing" : "Help and feedback"}
+              </Text>
+              <Pressable
+                style={[styles.modalClose, { backgroundColor: colors.surfaceTertiary }]}
+                onPress={() => setInfoModal(null)}
+              >
+                <Ionicons name="close" size={20} color={colors.text} />
+              </Pressable>
+            </View>
+
+            {infoModal === "billing" ? (
+              <>
+                <View
+                  style={[
+                    styles.modalBox,
+                    { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                  ]}
+                >
+                  <Text style={[styles.planLabel, { color: colors.primary }]}>CURRENT PLAN</Text>
+                  <Text style={[styles.modalBoxTitle, { color: colors.text }]}>Free Plan</Text>
+                  <Text style={[styles.modalBoxText, { color: colors.textSecondary }]}>
+                    You are currently on the Free plan.
+                    {quotaStatus
+                      ? ` (${quotaStatus.remaining} of ${quotaStatus.limit} questions remaining)`
+                      : ""}
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.modalBox,
+                    { backgroundColor: colors.surface, borderColor: colors.border },
+                  ]}
+                >
+                  <Text style={[styles.modalBoxTitle, { color: colors.text }]}>
+                    Paid Plan • Coming Soon
+                  </Text>
+                  <Text style={[styles.modalBoxText, { color: colors.textSecondary }]}>
+                    Paid plans with higher usage limits, more background watches, and priority runs are coming soon.
+                  </Text>
+                </View>
+
+                <Pressable
+                  style={[styles.modalPrimaryBtn, { backgroundColor: colors.primary }]}
+                  onPress={() => setInfoModal(null)}
+                >
+                  <Text style={styles.modalPrimaryBtnText}>Got it</Text>
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <Text style={[styles.modalBoxText, { color: colors.textSecondary, marginTop: 0 }]}>
+                  Need support, spotted a bug, or want to share feedback? Reach out directly by email:
+                </Text>
+
+                <View
+                  style={[
+                    styles.emailBox,
+                    { backgroundColor: colors.surface, borderColor: colors.border },
+                  ]}
+                >
+                  <Ionicons name="mail-outline" size={19} color={colors.primary} />
+                  <Text selectable style={[styles.emailText, { color: colors.text }]}>
+                    {SUPPORT_EMAIL}
+                  </Text>
+                  {Platform.OS === "web" ? (
+                    <Pressable
+                      style={[styles.copyChip, { backgroundColor: colors.primarySoft }]}
+                      onPress={handleCopyEmail}
+                    >
+                      <Text style={[styles.copyChipText, { color: colors.primary }]}>
+                        {copiedEmail ? "Copied" : "Copy"}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                <Pressable
+                  style={[styles.modalPrimaryBtn, { backgroundColor: colors.primary }]}
+                  onPress={handleHelpPress}
+                >
+                  <Ionicons name="send-outline" size={16} color="#FFFFFF" />
+                  <Text style={styles.modalPrimaryBtnText}>Send Email</Text>
+                </Pressable>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
     </>
   );
 }
@@ -724,6 +954,104 @@ const styles = StyleSheet.create({
   signOutText: {
     marginLeft: 7,
     color: "#EF4444",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+
+  modalOverlay: {
+    flex: 1,
+    justifyContent: "center",
+    paddingHorizontal: 20,
+  },
+
+  modalSheet: {
+    width: "100%",
+    maxWidth: 460,
+    alignSelf: "center",
+    borderWidth: 1,
+    borderRadius: 22,
+    padding: 18,
+  },
+
+  modalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 14,
+  },
+
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: "800",
+  },
+
+  modalClose: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+
+  modalBox: {
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 12,
+  },
+
+  modalBoxTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    marginTop: 2,
+  },
+
+  modalBoxText: {
+    marginTop: 5,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+
+  emailBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginTop: 14,
+    marginBottom: 14,
+  },
+
+  emailText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: "700",
+  },
+
+  copyChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+
+  copyChipText: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+
+  modalPrimaryBtn: {
+    height: 44,
+    borderRadius: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+
+  modalPrimaryBtnText: {
+    color: "#FFFFFF",
     fontSize: 14,
     fontWeight: "700",
   },

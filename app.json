@@ -1,28 +1,26 @@
 {
   "expo": {
-    "name": "Muse AI",
-    "slug": "Muse-AI",
-    "scheme": "museai",
+    "name": "Cooper AI",
+    "slug": "Cooper-AI",
+    "scheme": "cooperai",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/cooper-midnight-mint.png",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "bundleIdentifier": "com.sy.museai",
+      "bundleIdentifier": "com.sy.cooperai",
       "supportsTablet": true,
       "infoPlist": {
-        "NSSpeechRecognitionUsageDescription": "Allow Muse AI to turn your speech into text.",
-        "NSMicrophoneUsageDescription": "Allow Muse AI to hear your voice when you dictate a message."
+        "NSSpeechRecognitionUsageDescription": "Allow Cooper AI to turn your speech into text.",
+        "NSMicrophoneUsageDescription": "Allow Cooper AI to hear your voice when you dictate a message."
       }
     },
     "android": {
-      "package": "com.sy.museai",
+      "package": "com.sy.cooperai",
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#0C2030",
+        "foregroundImage": "./assets/cooper-midnight-mint.png"
       },
       "permissions": [
         "android.permission.READ_CONTACTS",
@@ -31,7 +29,7 @@
       ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/cooper-midnight-mint.png"
     },
     "plugins": [
       "expo-image",
@@ -40,33 +38,34 @@
       [
         "expo-contacts",
         {
-          "contactsPermission": "Allow Muse AI to find contacts you want to call."
+          "contactsPermission": "Allow Cooper AI to find contacts you want to call."
         }
       ],
       [
         "expo-notifications",
         {
-          "icon": "./assets/icon.png",
-          "color": "#2563EB",
+          "icon": "./assets/cooper-midnight-mint.png",
+          "color": "#54F5C0",
           "defaultChannel": "orders"
         }
       ],
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Allow Muse AI to hear your voice when you dictate a message.",
-          "speechRecognitionPermission": "Allow Muse AI to turn your speech into text."
+          "microphonePermission": "Allow Cooper AI to hear your voice when you dictate a message.",
+          "speechRecognitionPermission": "Allow Cooper AI to turn your speech into text."
         }
       ],
       [
         "expo-splash-screen",
         {
-          "image": "./assets/splash-icon.png",
-          "imageWidth": 200,
+          "image": "./assets/cooper-splash-mark.png",
+          "imageWidth": 220,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff",
+          "backgroundColor": "#0C2030",
           "dark": {
-            "backgroundColor": "#000000"
+            "image": "./assets/cooper-splash-mark.png",
+            "backgroundColor": "#0C2030"
           }
         }
       ],

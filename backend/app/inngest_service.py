@@ -1,6 +1,7 @@
 """Durable task execution through Inngest."""
 
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -17,13 +18,17 @@ from .conversation_service import get_agent_session
 from .database import SessionLocal
 from .food_order_runtime import record_food_order_status
 from .models import (
+    AgentProfile,
     BrowserRun,
     FoodOrder,
+    HeartbeatEventLog,
+    HeartbeatState,
     ScheduledTask,
     SwiggyConnection,
     TaskMetadata,
     TaskRun,
     TaskSchedule,
+    UserSettings,
 )
 from .swiggy_service import (
     SwiggyAuthError,
@@ -52,7 +57,7 @@ def inngest_is_configured() -> bool:
 
 
 inngest_client = inngest.Inngest(
-    app_id="muse-ai",
+    app_id="cooper-ai",
     is_production=inngest_is_configured(),
     logger=logging.getLogger("uvicorn"),
 )
@@ -84,12 +89,14 @@ def _event_for_task(
         run_at = None if run_now else schedule.next_run_at
         ts_ms = _timestamp(run_at)
         event_id = (
-            f"task-{task_id}-manual-{uuid4()}"
+            f"task-{task_id}-run-{task_run_id}"
+            if task_run_id is not None
+            else f"task-{task_id}-manual-{uuid4()}"
             if run_now
             else f"task-{task_id}-{ts_ms}"
         )
         return inngest.Event(
-            name="muse/task.scheduled",
+            name="cooper/task.scheduled",
             id=event_id,
             ts=ts_ms,
             data={
@@ -116,27 +123,35 @@ async def send_task_event(
     run_now: bool = False,
     task_run_id: int | None = None,
 ):
-    # Always run manual "Run now" tasks immediately in a local background thread
-    # so localhost development never hangs waiting for an Inngest webhook callback.
-    if run_now or task_run_id is not None or not inngest_is_configured():
+    if not inngest_is_configured():
         if run_now or task_run_id is not None:
             _run_task_locally(task_id, run_now, task_run_id)
-        if not inngest_is_configured():
-            return None
+        return None
 
     try:
-        return await inngest_client.send(
+        result = await inngest_client.send(
             _event_for_task(
                 task_id,
                 run_now=run_now,
                 task_run_id=task_run_id,
             )
         )
+        if run_now and task_run_id is not None:
+            timer = threading.Timer(
+                2.5,
+                _run_task_locally,
+                args=(task_id, run_now, task_run_id),
+            )
+            timer.daemon = True
+            timer.start()
+        return result
     except Exception as exc:
         logging.getLogger("uvicorn").warning(
             "Inngest send_task_event failed (falling back to local runner): %s",
             exc,
         )
+        if run_now or task_run_id is not None:
+            _run_task_locally(task_id, run_now, task_run_id)
         return None
 
 
@@ -168,7 +183,7 @@ async def send_agent_run_event(run_id: str):
     try:
         return await inngest_client.send(
             inngest.Event(
-                name="muse/agent.run",
+                name="cooper/agent.run",
                 id=f"agent-run-{run_id}",
                 data={"run_id": run_id},
             )
@@ -186,25 +201,34 @@ def queue_agent_run_event(run_id: str):
         return None
 
 
-async def send_browser_resumed_event(browser_run_id: str):
+async def send_browser_resumed_event(
+    browser_run_id: str,
+    resume_prompt: str | None = None,
+):
     if not inngest_is_configured():
         return None
     try:
+        data = {"browser_run_id": browser_run_id}
+        if resume_prompt:
+            data["resume_prompt"] = resume_prompt
         return await inngest_client.send(
             inngest.Event(
-                name="muse/browser.resumed",
-                data={"browser_run_id": browser_run_id},
+                name="cooper/browser.resumed",
+                data=data,
             )
         )
     except Exception:
         return None
 
 
-def queue_browser_resumed_event(browser_run_id: str):
+def queue_browser_resumed_event(
+    browser_run_id: str,
+    resume_prompt: str | None = None,
+):
     if not inngest_is_configured():
         return None
     try:
-        return asyncio.run(send_browser_resumed_event(browser_run_id))
+        return asyncio.run(send_browser_resumed_event(browser_run_id, resume_prompt))
     except Exception:
         return None
 
@@ -272,8 +296,9 @@ def _create_task_run(
 
         if existing_task_run_id is not None:
             task_run = database.get(TaskRun, existing_task_run_id)
-            if task_run and task_run.task_id == task_id and task_run.status == "pending":
-                return task_run.id
+            if task_run is None or task_run.task_id != task_id or task_run.status != "pending":
+                return None
+            return task_run.id
 
         active_run = database.scalar(
             select(TaskRun)
@@ -443,7 +468,7 @@ def _next_task_event(task_id: int):
         run_at = schedule.next_run_at
         ts_ms = _timestamp(run_at)
         return inngest.Event(
-            name="muse/task.scheduled",
+            name="cooper/task.scheduled",
             id=f"task-{task_id}-{ts_ms}",
             ts=ts_ms,
             data={"task_id": task_id, "run_now": False},
@@ -452,7 +477,7 @@ def _next_task_event(task_id: int):
 
 @inngest_client.create_function(
     fn_id="execute-scheduled-task",
-    trigger=inngest.TriggerEvent(event="muse/task.scheduled"),
+    trigger=inngest.TriggerEvent(event="cooper/task.scheduled"),
     retries=3,
 )
 async def execute_scheduled_task(ctx: inngest.Context):
@@ -467,27 +492,31 @@ async def execute_scheduled_task(ctx: inngest.Context):
     if task_run_id is None:
         return {"status": "skipped"}
 
-    if await ctx.step.run("read-task-mode", lambda: _task_mode(task_run_id)) == "browser":
-        browser_run_id = await ctx.step.run(
-            "start-browser-task",
-            lambda: _start_browser_task(task_run_id),
-        )
-        await ctx.step.send_event(
-            "poll-browser-task",
-            inngest.Event(
-                name="muse/browser.poll",
-                data={
-                    "task_run_id": task_run_id,
-                    "browser_run_id": browser_run_id,
-                },
-            ),
-        )
-        return {"status": "browser_started", "task_run_id": task_run_id}
-
-    await ctx.step.run(
+    outcome = await ctx.step.run(
         "execute-agent-task",
         lambda: execute_task_run(task_run_id),
     )
+
+    if isinstance(outcome, dict) and outcome.get("status") == "paused":
+        paused_browser_run_id = outcome.get("browser_run_id")
+        if paused_browser_run_id:
+            resumed_event = await ctx.step.wait_for_event(
+                "wait-for-browser-resume",
+                event="cooper/browser.resumed",
+                if_exp=f'event.data.browser_run_id == "{paused_browser_run_id}"',
+                timeout=timedelta(days=7),
+            )
+            if resumed_event is None:
+                return {"status": "approval_timeout", "task_run_id": task_run_id}
+            resume_data = getattr(resumed_event, "data", None) or {}
+            await ctx.step.run(
+                "resume-agent-task",
+                lambda: execute_task_run(
+                    task_run_id,
+                    resume_browser_run_id=paused_browser_run_id,
+                    resume_prompt=resume_data.get("resume_prompt"),
+                ),
+            )
 
     if not run_now:
         next_event = _next_task_event(task_id)
@@ -499,7 +528,7 @@ async def execute_scheduled_task(ctx: inngest.Context):
 
 @inngest_client.create_function(
     fn_id="execute-agent-run",
-    trigger=inngest.TriggerEvent(event="muse/agent.run"),
+    trigger=inngest.TriggerEvent(event="cooper/agent.run"),
     retries=2,
 )
 async def execute_agent_run_function(ctx: inngest.Context):
@@ -509,7 +538,7 @@ async def execute_agent_run_function(ctx: inngest.Context):
 
 @inngest_client.create_function(
     fn_id="poll-browser-run",
-    trigger=inngest.TriggerEvent(event="muse/browser.poll"),
+    trigger=inngest.TriggerEvent(event="cooper/browser.poll"),
     retries=3,
 )
 async def poll_browser_run(ctx: inngest.Context):
@@ -540,7 +569,7 @@ async def poll_browser_run(ctx: inngest.Context):
         if status == "paused":
             approval = await ctx.step.wait_for_event(
                 "wait-for-browser-resume",
-                event="muse/browser.resumed",
+                event="cooper/browser.resumed",
                 if_exp=(
                     f'event.data.browser_run_id == "{browser_run_id}"'
                 ),
@@ -586,9 +615,172 @@ def _task_id_for_run(task_run_id: int):
         return task_run.task_id if task_run else None
 
 
+async def send_heartbeat_user_event(user_id: str, *, force_firecrawl: bool = False):
+    if not inngest_is_configured():
+        return None
+    try:
+        return await inngest_client.send(
+            inngest.Event(
+                name="cooper/heartbeat.run_user",
+                data={"user_id": user_id, "force_firecrawl": force_firecrawl},
+            )
+        )
+    except Exception as exc:
+        logging.getLogger("uvicorn").warning("send_heartbeat_user_event failed: %s", exc)
+        return None
+
+
+def _active_heartbeat_user_ids(now: datetime | None = None) -> list[str]:
+    now_ts = int((now or datetime.now(UTC)).timestamp())
+    with SessionLocal() as database:
+        states = database.scalars(
+            select(HeartbeatState).where(HeartbeatState.enabled.is_(True))
+        ).all()
+        due: list[str] = []
+        for state in states:
+            interval_sec = max(15, int(state.interval_minutes or 30)) * 60
+            try:
+                cursors = json.loads(state.cursors_json or "{}")
+            except Exception:
+                cursors = {}
+            last_ts = int(cursors.get("last_heartbeat_ts") or 0)
+            if not last_ts or now_ts - last_ts >= interval_sec - 60:
+                due.append(state.user_id)
+        return due
+
+
+@inngest_client.create_function(
+    fn_id="heartbeat-dispatcher",
+    trigger=inngest.TriggerCron(cron="*/15 * * * *"),
+    retries=2,
+)
+async def heartbeat_dispatcher(ctx: inngest.Context):
+    user_ids = await ctx.step.run("list-heartbeat-users", _active_heartbeat_user_ids)
+    events = [
+        inngest.Event(name="cooper/heartbeat.run_user", data={"user_id": uid, "force_firecrawl": False})
+        for uid in user_ids
+    ]
+    if events:
+        await ctx.step.send_event("fan-out-heartbeats", events)
+    return {"dispatched": len(events)}
+
+
+@inngest_client.create_function(
+    fn_id="heartbeat-user-worker",
+    trigger=inngest.TriggerEvent(event="cooper/heartbeat.run_user"),
+    retries=2,
+)
+async def heartbeat_user_worker(ctx: inngest.Context):
+    from .heartbeat_service import (
+        apply_decisions_for_user,
+        evaluate_deltas_for_user,
+        fetch_unseen_deltas_for_user,
+    )
+
+    user_id = str(ctx.event.data["user_id"])
+    force_fc = bool(ctx.event.data.get("force_firecrawl"))
+    fetched = await ctx.step.run(
+        "fetch-deltas",
+        lambda: fetch_unseen_deltas_for_user(user_id, force_firecrawl=force_fc),
+    )
+    if not fetched.get("deltas"):
+        return fetched
+    evaluated = await ctx.step.run(
+        "evaluate-deltas",
+        lambda: evaluate_deltas_for_user(user_id, fetched["deltas"]),
+    )
+    return await ctx.step.run(
+        "apply-decisions",
+        lambda: apply_decisions_for_user(user_id, evaluated),
+    )
+
+
+def _run_morning_digests() -> dict[str, int]:
+    from .heartbeat_service import run_morning_digest_for_user
+
+    with SessionLocal() as database:
+        cutoff = datetime.now(UTC) - timedelta(hours=16)
+        user_ids = list(
+            database.scalars(
+                select(HeartbeatEventLog.user_id)
+                .where(
+                    HeartbeatEventLog.decision == "digest",
+                    HeartbeatEventLog.digest_sent.is_(False),
+                    HeartbeatEventLog.created_at >= cutoff,
+                )
+                .distinct()
+            ).all()
+        )
+    sent = 0
+    for uid in user_ids:
+        res = run_morning_digest_for_user(uid)
+        if res.get("status") == "sent":
+            sent += 1
+    return {"checked": len(user_ids), "sent": sent}
+
+
+@inngest_client.create_function(
+    fn_id="morning-digest-worker",
+    trigger=inngest.TriggerCron(cron="0 * * * *"),
+    retries=2,
+)
+async def morning_digest_worker(ctx: inngest.Context):
+    return await ctx.step.run("bundle-morning-digests", _run_morning_digests)
+
+
+def _wrapped_candidate_users() -> list[dict[str, str]]:
+    with SessionLocal() as database:
+        profiles = database.scalars(
+            select(AgentProfile).where(AgentProfile.composio_session_id.is_not(None))
+        ).all()
+        out: list[dict[str, str]] = []
+        for prof in profiles:
+            hb = database.get(HeartbeatState, prof.user_id)
+            out.append({"user_id": prof.user_id, "timezone": hb.timezone if hb and hb.timezone else "Asia/Kolkata"})
+        return out
+
+
+@inngest_client.create_function(
+    fn_id="monthly-wrapped-dispatcher",
+    trigger=inngest.TriggerCron(cron="0 9 1 * *"),
+    retries=2,
+)
+async def monthly_wrapped_dispatcher(ctx: inngest.Context):
+    users = await ctx.step.run("list-wrapped-users", _wrapped_candidate_users)
+    events = [
+        inngest.Event(name="cooper/wrapped.generate", data={"user_id": u["user_id"], "timezone": u["timezone"], "period": "last_month"})
+        for u in users
+    ]
+    if events:
+        await ctx.step.send_event("fan-out-wrapped", events)
+    return {"dispatched": len(events)}
+
+
+@inngest_client.create_function(
+    fn_id="wrapped-user-worker",
+    trigger=inngest.TriggerEvent(event="cooper/wrapped.generate"),
+    retries=2,
+)
+async def wrapped_user_worker(ctx: inngest.Context):
+    from .wrapped_service import generate_wrapped_for_user
+
+    res = await generate_wrapped_for_user(
+        str(ctx.event.data["user_id"]),
+        period=str(ctx.event.data.get("period") or "last_month"),
+        timezone_name=str(ctx.event.data.get("timezone") or "Asia/Kolkata"),
+        notify=True,
+    )
+    return {"status": res.status, "report_id": res.id}
+
+
 inngest_functions = [
     execute_scheduled_task,
     execute_agent_run_function,
     poll_browser_run,
     poll_swiggy_food_order,
+    heartbeat_dispatcher,
+    heartbeat_user_worker,
+    morning_digest_worker,
+    monthly_wrapped_dispatcher,
+    wrapped_user_worker,
 ]

@@ -6,6 +6,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { Image } from "expo-image";
 import Svg, { Path } from "react-native-svg";
 import { useEffect, useState } from "react";
 import { router } from "expo-router";
@@ -62,13 +63,15 @@ export default function SignInScreen() {
       <View style={styles.logoSection}>
         <View style={styles.emblemWrap}>
           <View style={styles.glowRing} />
-          <View style={styles.logo}>
-            <Text style={styles.logoIcon}>✦</Text>
-          </View>
+          <Image
+            source={require("../../assets/cooper-midnight-mint.png")}
+            style={styles.logoImage}
+            contentFit="cover"
+          />
         </View>
 
         <View style={styles.nameRow}>
-          <Text style={[styles.name, { color: colors.textStrong }]}>Muse</Text>
+          <Text style={[styles.name, { color: colors.textStrong }]}>Cooper</Text>
           <Text style={[styles.ai, { color: colors.primary }]}> AI</Text>
         </View>
       </View>
@@ -139,19 +142,10 @@ const styles = StyleSheet.create({
     marginBottom: 18,
   },
 
-  logo: {
-    width: 84,
-    height: 84,
-    borderRadius: 42,
-    backgroundColor: "#2563EB",
-    justifyContent: "center",
-    alignItems: "center",
-    elevation: 8,
-  },
-
-  logoIcon: {
-    color: "#FFFFFF",
-    fontSize: 42,
+  logoImage: {
+    width: 88,
+    height: 88,
+    borderRadius: 24,
   },
 
   nameRow: {
@@ -191,8 +185,8 @@ const styles = StyleSheet.create({
     position: "absolute",
     width: 104,
     height: 104,
-    borderRadius: 52,
-    backgroundColor: "rgba(37, 99, 235, 0.13)",
+    borderRadius: 30,
+    backgroundColor: "rgba(84, 245, 192, 0.16)",
   },
 
   disabledButton: {

@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 
-logger = logging.getLogger("muse_ai")
+logger = logging.getLogger("cooper_ai")
 
 
 def log_internal_error(event: str, **context):

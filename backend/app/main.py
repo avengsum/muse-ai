@@ -14,6 +14,7 @@ from .models import ScheduledTask, TaskSchedule, Tool
 from .routers.chat import router as chat_router
 from .routers.integrations import router as integrations_router
 from .routers.tasks import router as tasks_router
+from .routers.wrapped import router as wrapped_router
 from .schedule_service import (
     ScheduleValidationError,
     calculate_next_run_at,
@@ -110,6 +111,20 @@ def migrate_schema():
         statements.append(
             "ALTER TABLE browser_runs ADD COLUMN IF NOT EXISTS message_id INTEGER"
         )
+        statements.append(
+            "ALTER TABLE browser_runs ADD COLUMN IF NOT EXISTS live_view_url TEXT"
+        )
+        statements.append(
+            "ALTER TABLE browser_runs ADD COLUMN IF NOT EXISTS last_known_url TEXT"
+        )
+        statements.append(
+            "ALTER TABLE browser_runs ADD COLUMN IF NOT EXISTS pause_reason TEXT"
+        )
+
+    if "agent_profiles" in tables:
+        statements.append(
+            "ALTER TABLE agent_profiles ADD COLUMN IF NOT EXISTS browserbase_context_id VARCHAR(150)"
+        )
 
     if "conversations" in tables:
         statements.append(
@@ -125,6 +140,9 @@ def migrate_schema():
     if "user_settings" in tables:
         statements.append(
             "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS questions_used INTEGER DEFAULT 0"
+        )
+        statements.append(
+            "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS avatar_id VARCHAR(40) DEFAULT 'orbit'"
         )
 
     if statements:
@@ -142,10 +160,11 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Muse AI API", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="Cooper AI API", version="0.5.0", lifespan=lifespan)
 app.include_router(chat_router)
 app.include_router(integrations_router)
 app.include_router(tasks_router)
+app.include_router(wrapped_router)
 
 
 inngest.fast_api.serve(app, inngest_client, inngest_functions)
@@ -164,7 +183,7 @@ app.add_middleware(
 async def health_check():
     return {
         "status": "ok",
-        "service": "muse-ai-api",
+        "service": "cooper-ai-api",
         "llm_provider": get_llm_provider(),
         "llm": llm_is_configured(),
         "composio": composio_is_configured(),

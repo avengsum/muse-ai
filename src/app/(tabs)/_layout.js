@@ -88,6 +88,8 @@ function TabsContent() {
     refreshConversations,
     agentName,
     accentColor,
+    agentAvatar,
+    isAgentResponding,
     updateSettings,
   } = useConversation();
 
@@ -104,11 +106,12 @@ function TabsContent() {
     router.replace("/(tabs)/settings");
   }
 
-  async function saveAgent(newName, newColor) {
+  async function saveAgent(newName, newColor, newAvatar) {
     try {
       await updateSettings({
         agent_name: newName,
         accent_color: newColor,
+        avatar_id: newAvatar,
       });
       setEditorVisible(false);
     } catch (error) {
@@ -160,8 +163,11 @@ function TabsContent() {
       <AppHeader
         agentName={agentName}
         accentColor={accentColor}
+        avatarId={agentAvatar}
+        isResponding={isAgentResponding}
         onMenuPress={openSidebar}
         onMorePress={openMoreMenu}
+        onEditAgent={() => setEditorVisible(true)}
       />
 
       <View
@@ -234,10 +240,11 @@ function TabsContent() {
       />
 
       <AgentEditorModal
-        key={String(agentName) + "-" + String(accentColor)}
+        key={`${agentName}-${accentColor}-${agentAvatar}`}
         visible={editorVisible}
         initialName={agentName}
         initialColor={accentColor}
+        initialAvatar={agentAvatar}
         onClose={() => setEditorVisible(false)}
         onSave={saveAgent}
       />

@@ -1,6 +1,8 @@
 import asyncio
+import hashlib
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,8 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 
 composio_client = None
+_AUTH_CONFIG_CACHE_TTL_SECONDS = 60.0
+_auth_config_cache: dict[str, Any] = {"ts": 0.0, "slugs": set()}
 
 
 def composio_is_configured() -> bool:
@@ -39,12 +43,59 @@ def get_composio_client():
     return composio_client
 
 
+def _configured_auth_toolkit_slugs(
+    client=None,
+    *,
+    force_refresh: bool = False,
+) -> set[str]:
+    now = time.monotonic()
+    if not force_refresh and (now - float(_auth_config_cache["ts"])) < _AUTH_CONFIG_CACHE_TTL_SECONDS:
+        return set(_auth_config_cache["slugs"])
+
+    active_client = client or get_composio_client()
+    slugs: set[str] = set()
+    try:
+        res = active_client.auth_configs.list(limit=100)
+        for item in getattr(res, "items", None) or []:
+            status = str(getattr(item, "status", "ENABLED") or "ENABLED").upper()
+            if status != "ENABLED":
+                continue
+            tk = getattr(item, "toolkit", None)
+            slug = str(getattr(tk, "slug", tk) or "").strip().lower()
+            if slug:
+                slugs.add(slug)
+        _auth_config_cache["ts"] = now
+        _auth_config_cache["slugs"] = slugs
+    except Exception:
+        return set(_auth_config_cache["slugs"])
+    return set(slugs)
+
+
+def get_enabled_session_toolkits(
+    client=None,
+    *,
+    force_refresh: bool = False,
+) -> list[str]:
+    configured = _configured_auth_toolkit_slugs(client, force_refresh=force_refresh)
+    return [
+        tool.toolkit
+        for tool in TOOLS
+        if not tool.requires_custom_auth or tool.toolkit.lower() in configured
+    ]
+
+
+def get_session_version_tag(client=None) -> str:
+    enabled = get_enabled_session_toolkits(client)
+    digest = hashlib.sha1(",".join(sorted(enabled)).encode("utf-8")).hexdigest()[:8]
+    return f"v{len(TOOLS)}-{digest}"
+
+
 def create_composio_session(user_id: str):
     client = get_composio_client()
 
     return client.create(
         user_id=user_id,
-        toolkits=[tool.toolkit for tool in TOOLS],
+        toolkits=get_enabled_session_toolkits(client),
         manage_connections=True,
         sandbox={
             "enable": False,
@@ -69,10 +120,16 @@ def authorize_tool(
     tool_id: str,
     callback_url: str,
 ):
-    toolkit_slug = get_tool(tool_id).toolkit
+    tool = get_tool(tool_id)
+    if tool.requires_custom_auth:
+        configured = _configured_auth_toolkit_slugs(force_refresh=True)
+        if tool.toolkit.lower() not in configured:
+            raise ValueError(
+                f"{tool.name} needs a custom OAuth Auth Config added in your Composio dashboard before connecting."
+            )
 
     request = session.authorize(
-        toolkit_slug,
+        tool.toolkit,
         callback_url=callback_url,
     )
 
@@ -95,31 +152,43 @@ def get_account_label(account_id: str) -> str:
             values.get("displayName")
             or values.get("display_name")
             or values.get("email")
+            or values.get("username")
+            or values.get("name")
             or account_id
         )
     except Exception:
         return account_id
 
 
+def is_tool_available(tool_id: str, client=None) -> bool:
+    tool = get_tool(tool_id)
+    if not tool.requires_custom_auth:
+        return True
+    if not composio_is_configured():
+        return False
+    return tool.toolkit.lower() in _configured_auth_toolkit_slugs(client)
+
+
 def get_tool_states(session, include_account: bool = True):
+    available_tools = [tool for tool in TOOLS if is_tool_available(tool.id)]
     states = {
-        tool_id: {
+        tool.id: {
             "connected": False,
             "account": None,
             "account_id": None,
         }
-        for tool_id in TOOL_ID_BY_TOOLKIT.values()
+        for tool in available_tools
     }
 
     result = session.toolkits(
-        toolkits=[tool.toolkit for tool in TOOLS],
-        limit=20,
+        toolkits=[tool.toolkit for tool in available_tools],
+        limit=50,
     )
 
     for toolkit in result.items:
         tool_id = TOOL_ID_BY_TOOLKIT.get(toolkit.slug.lower())
 
-        if not tool_id:
+        if not tool_id or tool_id not in states:
             continue
 
         connection = toolkit.connection
@@ -213,6 +282,16 @@ DESTRUCTIVE_VERBS = (
     "REPLACE",
     "UPLOAD",
     "SHARE",
+    "CHANGE",
+    "CLEAR",
+    "COMPLETE",
+    "CONSUME",
+    "FOLLOW",
+    "UNFOLLOW",
+    "LIKE",
+    "RETWEET",
+    "SUBSCRIBE",
+    "UNSUBSCRIBE",
 )
 
 

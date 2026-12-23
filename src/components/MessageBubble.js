@@ -1,4 +1,4 @@
-import { createElement, useState } from "react";
+import { useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -13,7 +13,8 @@ import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import * as WebBrowser from "expo-web-browser";
 import * as Linking from "expo-linking";
-import { WebView } from "react-native-webview";
+import { router } from "expo-router";
+import LiveBrowserCard, { BrowserFrame } from "./LiveBrowserCard";
 import { startSwiggyOAuth } from "../services/api";
 import { useAppTheme } from "../context/ThemeContext";
 
@@ -312,56 +313,6 @@ function FormattedMessage({ text, isUser, style }) {
   );
 }
 
-function BrowserFrame({ url }) {
-  if (Platform.OS === "web") {
-    return createElement(
-      "div",
-      {
-        style: {
-          width: "100%",
-          height: 210,
-          overflow: "hidden",
-          position: "relative",
-          borderRadius: 12,
-          backgroundColor: "#0F172A",
-        },
-      },
-      createElement("iframe", {
-        src: url,
-        title: "Live browser",
-        allow: "clipboard-read; clipboard-write",
-        style: {
-          width: "333.33%",
-          height: 700,
-          border: 0,
-          transform: "scale(0.30)",
-          transformOrigin: "0 0",
-          backgroundColor: "#FFFFFF",
-        },
-      })
-    );
-  }
-
-  const desktopZoomOutJS =
-    "(function() {" +
-    "var meta = document.querySelector('meta[name=\"viewport\"]');" +
-    "if (!meta) { meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); }" +
-    "meta.content = 'width=1080, initial-scale=0.28, maximum-scale=1.0, user-scalable=yes';" +
-    "document.documentElement.style.zoom = '0.32';" +
-    "})(); true;";
-
-  return (
-    <WebView
-      source={{ uri: url }}
-      style={styles.webView}
-      injectedJavaScript={desktopZoomOutJS}
-      scalesPageToFit
-      sharedCookiesEnabled
-      thirdPartyCookiesEnabled
-    />
-  );
-}
-
 function SandboxPreviewCard({ sandbox, isTurnComplete }) {
   const { colors } = useAppTheme();
   const [codeExpanded, setCodeExpanded] = useState(false);
@@ -456,7 +407,7 @@ function SandboxPreviewCard({ sandbox, isTurnComplete }) {
 
       {sandbox.preview_url ? (
         <View style={styles.browserPreview}>
-          <BrowserFrame url={sandbox.preview_url} />
+          <BrowserFrame url={sandbox.preview_url} interactive />
         </View>
       ) : null}
     </View>
@@ -653,7 +604,10 @@ function UniversalToolApprovalCard({
 
 export default function MessageBubble({
   message,
+  agentName = "Cooper",
+  onTakeOverBrowser,
   onResumeBrowser,
+  onOpenBrowserSession,
   onConfirmSchedule,
   onEditSchedule,
   onCancelSchedule,
@@ -683,19 +637,6 @@ export default function MessageBubble({
   const [connectSuccess, setConnectSuccess] = useState(false);
   const [stepsExpanded, setStepsExpanded] = useState(false);
 
-  async function openBrowser() {
-    if (!browser || !browser.preview_url) {
-      return;
-    }
-
-    if (Platform.OS === "web") {
-      window.open(browser.preview_url, "_blank", "noopener,noreferrer");
-      return;
-    }
-
-    await WebBrowser.openBrowserAsync(browser.preview_url);
-  }
-
   async function openConnect() {
     const url =
       message.connectCta && message.connectCta.connectUrl
@@ -711,7 +652,7 @@ export default function MessageBubble({
       if (Platform.OS === "web") {
         const authWindow = window.open(
           url,
-          "muse_oauth_popup",
+          "cooper_oauth_popup",
           "width=540,height=680"
         );
         if (authWindow) {
@@ -778,7 +719,7 @@ export default function MessageBubble({
       if (Platform.OS === "web") {
         const authWindow = window.open(
           authorization.authorization_url,
-          "muse_swiggy_popup",
+          "cooper_swiggy_popup",
           "width=540,height=680"
         );
         if (authWindow) {
@@ -845,7 +786,8 @@ export default function MessageBubble({
     Boolean(message.swiggyCta) ||
     Boolean(food) ||
     Boolean(schedule) ||
-    Boolean(message.toolApproval);
+    Boolean(message.toolApproval) ||
+    Boolean(message.wrappedCard);
 
   if (!hasAnyContent) {
     return null;
@@ -972,48 +914,13 @@ export default function MessageBubble({
         )}
 
         {browser ? (
-          <View style={[styles.browserCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <View style={styles.browserHeader}>
-              <View style={[styles.browserIcon, { backgroundColor: colors.primarySoft }]}>
-                <Ionicons name="globe-outline" size={18} color={colors.primary} />
-              </View>
-              <View style={styles.browserTitleGroup}>
-                <Text style={[styles.browserTitle, { color: colors.text }]}>Live browser</Text>
-                <Text style={[styles.browserStatus, { color: colors.textSecondary }]} numberOfLines={1}>
-                  {browser.status}
-                  {browser.preview_url ? " • " + browser.preview_url : ""}
-                </Text>
-              </View>
-              {browser.status === "running" || browser.status === "pending" ? (
-                <ActivityIndicator size="small" color={colors.primary} />
-              ) : null}
-            </View>
-
-            {browser.preview_url ? (
-              <View style={styles.browserPreview}>
-                <BrowserFrame url={browser.preview_url} />
-              </View>
-            ) : null}
-
-            <View style={styles.browserActions}>
-              {browser.preview_url ? (
-                <Pressable style={styles.browserButton} onPress={openBrowser}>
-                  <Ionicons name="open-outline" size={15} color="#FFFFFF" />
-                  <Text style={styles.browserButtonText}>Open browser</Text>
-                </Pressable>
-              ) : null}
-
-              {browser.status === "paused" && onResumeBrowser ? (
-                <Pressable
-                  style={[styles.resumeButton, { backgroundColor: colors.primarySoft }]}
-                  onPress={() => onResumeBrowser(browser.id)}
-                >
-                  <Ionicons name="play" size={14} color="#2563EB" />
-                  <Text style={[styles.resumeText, { color: colors.primary }]}>Resume</Text>
-                </Pressable>
-              ) : null}
-            </View>
-          </View>
+          <LiveBrowserCard
+            browser={browser}
+            agentName={agentName}
+            onTakeOver={onTakeOverBrowser}
+            onResume={onResumeBrowser}
+            onOpenSession={onOpenBrowserSession}
+          />
         ) : null}
 
         {message.sandbox ? (
@@ -1326,6 +1233,32 @@ export default function MessageBubble({
             onConfirmToolAction={onConfirmToolAction}
             onCancelToolAction={onCancelToolAction}
           />
+        ) : null}
+
+        {message.wrappedCard ? (
+          <View style={styles.wrappedMiniCard}>
+            <View style={styles.wrappedMiniHead}>
+              <Ionicons name="sparkles" size={16} color="#F97316" />
+              <Text style={styles.wrappedMiniKicker}>
+                SPEND & HABIT RECAP • {String(message.wrappedCard.period_label || "RECENT").toUpperCase()}
+              </Text>
+            </View>
+            <Text style={styles.wrappedMiniStat}>{message.wrappedCard.teaser_stat}</Text>
+            <Text style={styles.wrappedMiniTitle}>{message.wrappedCard.teaser_headline}</Text>
+            <Pressable
+              style={styles.wrappedMiniBtn}
+              onPress={() =>
+                router.push({
+                  pathname: "/wrapped",
+                  params: { report_id: message.wrappedCard.report_id || "" },
+                })
+              }
+            >
+              <Text style={styles.wrappedMiniBtnText}>
+                Open Recap Cards ({message.wrappedCard.card_count || 4}) →
+              </Text>
+            </Pressable>
+          </View>
         ) : null}
       </View>
     </View>
@@ -1928,5 +1861,51 @@ const styles = StyleSheet.create({
     color: "#64748B",
     fontSize: 12,
     fontWeight: "700",
+  },
+  wrappedMiniCard: {
+    minWidth: 270,
+    marginTop: 10,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: "#171126",
+    borderWidth: 1,
+    borderColor: "rgba(249,115,22,0.38)",
+  },
+  wrappedMiniHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  wrappedMiniKicker: {
+    color: "#F97316",
+    fontSize: 10.5,
+    fontWeight: "800",
+    letterSpacing: 0.6,
+  },
+  wrappedMiniStat: {
+    marginTop: 8,
+    color: "#FFFFFF",
+    fontSize: 28,
+    fontWeight: "900",
+  },
+  wrappedMiniTitle: {
+    marginTop: 4,
+    color: "#E2E8F0",
+    fontSize: 13.5,
+    lineHeight: 19,
+    fontWeight: "700",
+  },
+  wrappedMiniBtn: {
+    marginTop: 12,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: "#F97316",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  wrappedMiniBtnText: {
+    color: "#FFFFFF",
+    fontSize: 12.5,
+    fontWeight: "800",
   },
 });

@@ -27,15 +27,27 @@ export default function TasksScreen() {
   const [deletingTaskId, setDeletingTaskId] = useState(null);
   const [newTaskVisible, setNewTaskVisible] = useState(false);
   const [errorText, setErrorText] = useState("");
+  const [hbSettings, setHbSettings] = useState(null);
+  const [instructions, setInstructions] = useState([]);
+  const [hbBusy, setHbBusy] = useState(false);
+  const [hbStatusMsg, setHbStatusMsg] = useState("");
 
   const loadTasks = useCallback(async (showSpinner = false) => {
     if (showSpinner) setIsLoading(true);
     setErrorText("");
     try {
-      if (typeof api.getTasks === "function") {
-        const data = await api.getTasks();
-        setTasks(Array.isArray(data) ? data : []);
-      }
+      const [tasksData, hbData, instData] = await Promise.all([
+        typeof api.getTasks === "function" ? api.getTasks() : [],
+        typeof api.getHeartbeatSettings === "function"
+          ? api.getHeartbeatSettings().catch(() => null)
+          : null,
+        typeof api.getStandingInstructions === "function"
+          ? api.getStandingInstructions().catch(() => [])
+          : [],
+      ]);
+      setTasks(Array.isArray(tasksData) ? tasksData : []);
+      if (hbData) setHbSettings(hbData);
+      if (Array.isArray(instData)) setInstructions(instData);
     } catch (error) {
       setErrorText(error.message || "Could not load scheduled tasks");
     } finally {
@@ -51,27 +63,74 @@ export default function TasksScreen() {
   }
 
   useEffect(() => {
-    let active = true;
-    if (typeof api.getTasks === "function") {
-      api
-        .getTasks()
-        .then((data) => {
-          if (active) {
-            setTasks(Array.isArray(data) ? data : []);
-            setIsLoading(false);
-          }
-        })
-        .catch((error) => {
-          if (active) {
-            setErrorText(error.message || "Could not load scheduled tasks");
-            setIsLoading(false);
-          }
-        });
+    const timer = setTimeout(() => loadTasks(false), 0);
+    return () => clearTimeout(timer);
+  }, [loadTasks]);
+
+  async function handleToggleHeartbeat(val) {
+    if (!hbSettings) return;
+    const prev = hbSettings;
+    setHbSettings({ ...hbSettings, enabled: val });
+    try {
+      const saved = await api.updateHeartbeatSettings({ enabled: val });
+      setHbSettings(saved);
+    } catch (error) {
+      setHbSettings(prev);
+      Alert.alert("Heartbeat update failed", error.message);
     }
-    return () => {
-      active = false;
-    };
-  }, []);
+  }
+
+  async function handleToggleQuietHours() {
+    if (!hbSettings) return;
+    const isOff = hbSettings.quiet_start_hour === hbSettings.quiet_end_hour;
+    const next = isOff
+      ? { quiet_start_hour: 23, quiet_end_hour: 7 }
+      : { quiet_start_hour: 0, quiet_end_hour: 0 };
+    try {
+      const saved = await api.updateHeartbeatSettings(next);
+      setHbSettings(saved);
+    } catch (error) {
+      Alert.alert("Quiet hours update failed", error.message);
+    }
+  }
+
+  async function handleRunHeartbeatNow() {
+    if (hbBusy) return;
+    setHbBusy(true);
+    setHbStatusMsg("");
+    try {
+      const res = await api.runHeartbeatNow();
+      setHbStatusMsg(
+        res.status === "no_new_events"
+          ? "Checked — no new unseen updates (₹0 LLM cost)."
+          : `Processed: ${JSON.stringify(res.counts || res.status)}`
+      );
+    } catch (error) {
+      setHbStatusMsg(error.message || "Heartbeat check failed");
+    } finally {
+      setHbBusy(false);
+    }
+  }
+
+  async function handleToggleInstruction(inst) {
+    try {
+      const updated = await api.updateStandingInstruction(inst.id, {
+        is_active: !inst.is_active,
+      });
+      setInstructions((curr) => curr.map((item) => (item.id === inst.id ? updated : item)));
+    } catch (error) {
+      Alert.alert("Update failed", error.message);
+    }
+  }
+
+  async function handleDeleteInstruction(inst) {
+    try {
+      await api.deleteStandingInstruction(inst.id);
+      setInstructions((curr) => curr.filter((item) => item.id !== inst.id));
+    } catch (error) {
+      Alert.alert("Delete failed", error.message);
+    }
+  }
 
   async function handleCreateTask(newTaskPayload) {
     try {
@@ -229,13 +288,106 @@ export default function TasksScreen() {
 
       {Boolean(errorText) && <Text style={[styles.errorText, { color: colors.danger }]}>{errorText}</Text>}
 
+      {hbSettings ? (
+        <View
+          style={[
+            styles.proactiveBox,
+            { backgroundColor: colors.surfaceSecondary, borderColor: colors.border },
+          ]}
+        >
+          <View style={styles.proactiveHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.proactiveTitle, { color: colors.text }]}>
+                Proactive Heartbeat
+              </Text>
+              <Text style={[styles.detailText, { marginLeft: 0, color: colors.textSecondary }]}>
+                Checks Gmail, Calendar, GitHub & Web every {hbSettings.interval_minutes} min
+              </Text>
+            </View>
+            <Switch
+              value={Boolean(hbSettings.enabled)}
+              onValueChange={handleToggleHeartbeat}
+              trackColor={{ false: colors.border, true: "#93C5FD" }}
+              thumbColor={hbSettings.enabled ? colors.primary : colors.surfaceSecondary}
+            />
+          </View>
+
+          <View style={styles.proactiveControlsRow}>
+            <Pressable
+              style={[styles.chipBtn, { backgroundColor: colors.surfaceTertiary }]}
+              onPress={handleToggleQuietHours}
+            >
+              <Ionicons name="moon-outline" size={13} color={colors.text} />
+              <Text style={[styles.chipBtnText, { color: colors.text }]}>
+                Quiet: {hbSettings.quiet_start_hour === hbSettings.quiet_end_hour ? "Off" : `${hbSettings.quiet_start_hour}:00-${hbSettings.quiet_end_hour}:00`}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              style={[styles.runButton, { backgroundColor: colors.primarySoft }]}
+              onPress={handleRunHeartbeatNow}
+              disabled={hbBusy}
+            >
+              {hbBusy ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <>
+                  <Ionicons name="pulse-outline" size={13} color={colors.primary} />
+                  <Text style={[styles.runText, { color: colors.primary }]}>Run Check Now</Text>
+                </>
+              )}
+            </Pressable>
+          </View>
+
+          {hbStatusMsg ? (
+            <Text style={[styles.hbStatusText, { color: colors.primary }]}>{hbStatusMsg}</Text>
+          ) : null}
+
+          {instructions.length > 0 ? (
+            <View style={{ marginTop: 10, gap: 8 }}>
+              {instructions.map((inst) => (
+                <View
+                  key={`inst-${inst.id}`}
+                  style={[styles.instRow, { borderColor: colors.border, backgroundColor: colors.surface }]}
+                >
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={[styles.instTitle, { color: colors.text }]}>{inst.title}</Text>
+                    <Text style={[styles.instBody, { color: colors.textSecondary }]} numberOfLines={2}>
+                      {inst.instruction}
+                    </Text>
+                    <View style={styles.sourceRow}>
+                      {(inst.sources || []).map((src) => (
+                        <View key={src} style={[styles.sourcePill, { backgroundColor: colors.primarySoft }]}>
+                          <Text style={[styles.sourcePillText, { color: colors.primary }]}>{src}</Text>
+                        </View>
+                      ))}
+                      {!inst.is_default ? (
+                        <Pressable onPress={() => handleDeleteInstruction(inst)}>
+                          <Text style={[styles.deleteInstText, { color: colors.danger }]}>Delete</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  </View>
+                  <Switch
+                    value={Boolean(inst.is_active)}
+                    onValueChange={() => handleToggleInstruction(inst)}
+                    trackColor={{ false: colors.border, true: "#93C5FD" }}
+                    thumbColor={inst.is_active ? colors.primary : colors.surfaceSecondary}
+                  />
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
       {isLoading ? (
         <ActivityIndicator
           style={{ marginTop: 32 }}
           size="large"
           color={colors.primary}
         />
-      ) : tasks.length === 0 ? (
+      ) : tasks.length === 0 && instructions.length === 0 ? (
         <View style={[styles.emptyCard, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
           <Ionicons name="sparkles-outline" size={28} color={colors.primary} />
           <Text style={[styles.emptyTitle, { color: colors.text }]}>No scheduled routines yet</Text>
@@ -244,6 +396,10 @@ export default function TasksScreen() {
             briefing, price check, or inbox summary.
           </Text>
         </View>
+      ) : tasks.length === 0 ? (
+        <Text style={[styles.detailText, { marginLeft: 2, color: colors.textMuted }]}>
+          No separate timed jobs yet — tap &quot;New&quot; to add a fixed-clock schedule.
+        </Text>
       ) : (
         tasks.map((task) => (
           <View key={String(task.id)} style={[styles.taskCard, { borderBottomColor: colors.divider }]}>
@@ -391,6 +547,44 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   errorText: { marginBottom: 12, color: "#DC2626", fontSize: 13 },
+  proactiveBox: {
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 16,
+  },
+  proactiveHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
+  proactiveTitle: { fontSize: 15.5, fontWeight: "700" },
+  proactiveControlsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 10,
+    flexWrap: "wrap",
+  },
+  chipBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  chipBtnText: { fontSize: 12, fontWeight: "600" },
+  hbStatusText: { marginTop: 8, fontSize: 12, fontWeight: "600" },
+  instRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 10,
+    borderWidth: 1,
+    borderRadius: 10,
+  },
+  instTitle: { fontSize: 13.5, fontWeight: "700" },
+  instBody: { fontSize: 12, marginTop: 2, lineHeight: 16 },
+  sourceRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 6, flexWrap: "wrap" },
+  sourcePill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
+  sourcePillText: { fontSize: 10.5, fontWeight: "700" },
+  deleteInstText: { fontSize: 11.5, fontWeight: "700", marginLeft: 4 },
   emptyCard: {
     marginTop: 20,
     padding: 24,

@@ -29,10 +29,7 @@ load_dotenv(PROJECT_DIR / ".env")
 
 SWIGGY_BASE_URL = os.getenv("SWIGGY_BASE_URL", "https://mcp.swiggy.com").rstrip("/")
 SWIGGY_FOOD_URL = f"{SWIGGY_BASE_URL}/food"
-SWIGGY_OAUTH_REDIRECT_URI = os.getenv(
-    "SWIGGY_OAUTH_REDIRECT_URI",
-    "http://localhost:8000/api/swiggy/oauth/callback",
-)
+SWIGGY_OAUTH_REDIRECT_URI = os.getenv("SWIGGY_OAUTH_REDIRECT_URI", "").strip()
 SWIGGY_CART_CAP = Decimal("1000")
 SWIGGY_OAUTH_STATE_TTL = timedelta(minutes=15)
 
@@ -106,14 +103,21 @@ def _raise_for_response(response: httpx.Response, operation: str):
         raise SwiggyError(f"Swiggy {operation} failed: {detail}", response.status_code)
 
 
-def register_dynamic_client() -> str:
+def resolve_swiggy_redirect_uri(scheme: str = "http", host: str = "localhost:8000") -> str:
+    if SWIGGY_OAUTH_REDIRECT_URI:
+        return SWIGGY_OAUTH_REDIRECT_URI
+    return f"{scheme}://{host}/api/swiggy/oauth/callback"
+
+
+def register_dynamic_client(redirect_uri: str | None = None) -> str:
     configured_client_id = os.getenv("SWIGGY_CLIENT_ID", "").strip()
     if configured_client_id:
         return configured_client_id
 
+    target_redirect = redirect_uri or resolve_swiggy_redirect_uri()
     payload = {
-        "client_name": "Muse AI Food Specialist",
-        "redirect_uris": [SWIGGY_OAUTH_REDIRECT_URI],
+        "client_name": "Cooper AI Food Specialist",
+        "redirect_uris": [target_redirect],
         "grant_types": ["authorization_code"],
         "response_types": ["code"],
         "token_endpoint_auth_method": "none",
@@ -131,12 +135,18 @@ def register_dynamic_client() -> str:
     return str(client_id)
 
 
-def build_authorization_url(state: str, code_challenge: str, client_id: str) -> str:
+def build_authorization_url(
+    state: str,
+    code_challenge: str,
+    client_id: str,
+    redirect_uri: str | None = None,
+) -> str:
+    target_redirect = redirect_uri or resolve_swiggy_redirect_uri()
     query = urlencode(
         {
             "response_type": "code",
             "client_id": client_id,
-            "redirect_uri": SWIGGY_OAUTH_REDIRECT_URI,
+            "redirect_uri": target_redirect,
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
             "state": state,
@@ -146,12 +156,18 @@ def build_authorization_url(state: str, code_challenge: str, client_id: str) -> 
     return f"{SWIGGY_BASE_URL}/auth/authorize?{query}"
 
 
-def exchange_authorization_code(code: str, verifier: str, _client_id: str) -> dict[str, Any]:
+def exchange_authorization_code(
+    code: str,
+    verifier: str,
+    _client_id: str,
+    redirect_uri: str | None = None,
+) -> dict[str, Any]:
+    target_redirect = redirect_uri or resolve_swiggy_redirect_uri()
     payload = {
         "grant_type": "authorization_code",
         "code": code,
         "code_verifier": verifier,
-        "redirect_uri": SWIGGY_OAUTH_REDIRECT_URI,
+        "redirect_uri": target_redirect,
     }
 
     with httpx.Client(timeout=30) as client:
@@ -237,7 +253,7 @@ class SwiggyFoodClient:
             "params": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
-                "clientInfo": {"name": "muse-ai", "version": "1.0.0"},
+                "clientInfo": {"name": "cooper-ai", "version": "1.0.0"},
             },
         })
 

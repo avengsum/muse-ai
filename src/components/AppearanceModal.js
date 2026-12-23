@@ -56,7 +56,7 @@ export default function AppearanceModal({ visible, onClose }) {
             <View>
               <Text style={[styles.title, { color: colors.text }]}>Appearance</Text>
               <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-                Choose how Muse looks on this device.
+                Choose how Cooper AI looks on this device.
               </Text>
             </View>
 
