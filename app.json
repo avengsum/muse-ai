@@ -29,6 +29,7 @@
       ]
     },
     "web": {
+      "output": "static",
       "favicon": "./assets/cooper-midnight-mint.png"
     },
     "plugins": [
